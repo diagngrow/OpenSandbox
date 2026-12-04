@@ -307,9 +307,6 @@ class KubernetesSandboxService(K8sDiagnosticsMixin, SandboxService, ExtensionSer
         for PVC operations (403), the check is skipped and volume resolution
         is left to the kubelet at pod scheduling time.
         """
-        from kubernetes.client import V1PersistentVolumeClaim, V1ObjectMeta
-        from kubernetes.client import ApiException
-
         default_size = self.app_config.storage.volume_default_size
 
         seen_claims: set[str] = set()
@@ -321,72 +318,93 @@ class KubernetesSandboxService(K8sDiagnosticsMixin, SandboxService, ExtensionSer
                 continue
             seen_claims.add(claim_name)
 
-            try:
-                existing = self.k8s_client.get_pvc(self.namespace, claim_name)
-            except ApiException as e:
-                if e.status == 403:
-                    logger.warning(
-                        f"No RBAC permission to read PVC '{claim_name}', skipping auto-create. "
-                        "Grant 'get' and 'create' on 'persistentvolumeclaims' to enable."
-                    )
-                    return  # Skip all remaining PVCs — same SA, same permissions
-                raise
-            if existing is not None:
+            pvc_exists = self._pvc_exists(claim_name)
+            if pvc_exists is None:
+                return  # Skip all remaining PVCs — same SA, same permissions
+            if pvc_exists:
                 logger.debug(f"PVC '{claim_name}' already exists in namespace '{self.namespace}'")
                 continue
 
-            storage = vol.pvc.storage or default_size
-            access_modes = vol.pvc.access_modes or ["ReadWriteOnce"]
-            storage_class = vol.pvc.storage_class  # None = cluster default
+            self._create_pvc(vol.pvc, claim_name, default_size)
 
-            pvc_body = V1PersistentVolumeClaim(
-                metadata=V1ObjectMeta(
-                    name=claim_name,
-                    namespace=self.namespace,
-                ),
-                spec={
-                    "accessModes": access_modes,
-                    "resources": {"requests": {"storage": storage}},
-                },
-            )
-            if storage_class is not None:
-                pvc_body.spec["storageClassName"] = storage_class
+    def _pvc_exists(self, claim_name: str) -> Optional[bool]:
+        """Return whether the PVC exists, or None when RBAC forbids reading PVCs."""
+        from kubernetes.client import ApiException
 
-            try:
-                self.k8s_client.create_pvc(self.namespace, pvc_body)
-                logger.info(
-                    f"Auto-created PVC '{claim_name}' (size={storage}, class={storage_class or '<default>'}) "
-                    f"in namespace '{self.namespace}'"
+        try:
+            existing = self.k8s_client.get_pvc(self.namespace, claim_name)
+        except ApiException as e:
+            if e.status == 403:
+                logger.warning(
+                    f"No RBAC permission to read PVC '{claim_name}', skipping auto-create. "
+                    "Grant 'get' and 'create' on 'persistentvolumeclaims' to enable."
                 )
-            except ApiException as e:
-                if e.status == 409:
-                    # Race condition: another request created it between our check and create
-                    logger.info(f"PVC '{claim_name}' was created concurrently, proceeding")
-                elif e.status == 403:
-                    logger.warning(
-                        f"No RBAC permission to create PVC '{claim_name}', skipping. "
-                        "The PVC must be pre-created or RBAC must be updated."
-                    )
-                elif e.status in (400, 422):
-                    # Invalid PVC spec from user-provided hints
-                    # (e.g. accessModes, storage). These are client errors,
-                    # not retryable server faults.
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail={
-                            "code": SandboxErrorCodes.INVALID_PARAMETER,
-                            "message": f"Invalid PVC spec for '{claim_name}': {e.reason}",
-                        },
-                    ) from e
-                else:
-                    logger.error(f"Failed to create PVC '{claim_name}': {e}")
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail={
-                            "code": SandboxErrorCodes.INTERNAL_ERROR,
-                            "message": f"Failed to auto-create PVC '{claim_name}': {e.reason}",
-                        },
-                    ) from e
+                return None
+            raise
+        return existing is not None
+
+    def _create_pvc(self, pvc, claim_name: str, default_size: str) -> None:
+        """Create a PVC from the volume's provisioning hints."""
+        from kubernetes.client import V1PersistentVolumeClaim, V1ObjectMeta
+        from kubernetes.client import ApiException
+
+        storage = pvc.storage or default_size
+        access_modes = pvc.access_modes or ["ReadWriteOnce"]
+        storage_class = pvc.storage_class  # None = cluster default
+
+        pvc_body = V1PersistentVolumeClaim(
+            metadata=V1ObjectMeta(
+                name=claim_name,
+                namespace=self.namespace,
+            ),
+            spec={
+                "accessModes": access_modes,
+                "resources": {"requests": {"storage": storage}},
+            },
+        )
+        if storage_class is not None:
+            pvc_body.spec["storageClassName"] = storage_class
+
+        try:
+            self.k8s_client.create_pvc(self.namespace, pvc_body)
+            logger.info(
+                f"Auto-created PVC '{claim_name}' (size={storage}, class={storage_class or '<default>'}) "
+                f"in namespace '{self.namespace}'"
+            )
+        except ApiException as e:
+            self._handle_pvc_create_error(e, claim_name)
+
+    @staticmethod
+    def _handle_pvc_create_error(e, claim_name: str) -> None:
+        """Tolerate conflict/forbidden PVC create errors; map the rest to HTTP errors."""
+        if e.status == 409:
+            # Race condition: another request created it between our check and create
+            logger.info(f"PVC '{claim_name}' was created concurrently, proceeding")
+        elif e.status == 403:
+            logger.warning(
+                f"No RBAC permission to create PVC '{claim_name}', skipping. "
+                "The PVC must be pre-created or RBAC must be updated."
+            )
+        elif e.status in (400, 422):
+            # Invalid PVC spec from user-provided hints
+            # (e.g. accessModes, storage). These are client errors,
+            # not retryable server faults.
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": SandboxErrorCodes.INVALID_PARAMETER,
+                    "message": f"Invalid PVC spec for '{claim_name}': {e.reason}",
+                },
+            ) from e
+        else:
+            logger.error(f"Failed to create PVC '{claim_name}': {e}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={
+                    "code": SandboxErrorCodes.INTERNAL_ERROR,
+                    "message": f"Failed to auto-create PVC '{claim_name}': {e.reason}",
+                },
+            ) from e
 
     async def create_sandbox(self, request: CreateSandboxRequest) -> CreateSandboxResponse:
         """

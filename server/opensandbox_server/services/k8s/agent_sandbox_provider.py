@@ -463,38 +463,39 @@ class AgentSandboxProvider(WorkloadProvider):
 
             pod_status = pod.get("status") if isinstance(pod, dict) else getattr(pod, "status", None)
             if pod_status:
-                pod_ip = (
-                    pod_status.get("podIP")
-                    if isinstance(pod_status, dict)
-                    else getattr(pod_status, "pod_ip", None)
-                )
-                pod_phase = (
-                    pod_status.get("phase")
-                    if isinstance(pod_status, dict)
-                    else getattr(pod_status, "phase", None)
-                )
-                if pod_ip and pod_phase == "Running":
-                    return (
-                        "Running",
-                        "POD_READY",
-                        "Pod is running with IP assigned",
-                    )
-                if pod_ip:
-                    return (
-                        "Allocated",
-                        "IP_ASSIGNED",
-                        "Pod has IP assigned but not running yet",
-                    )
-                return (
-                    "Pending",
-                    "POD_SCHEDULED",
-                    "Pod is scheduled but waiting for IP assignment",
-                )
+                return self._pod_state_from_status(pod_status)
 
         if pods:
             return ("Pending", "POD_PENDING", "Pod is pending")
 
         return None
+
+    @staticmethod
+    def _pod_state_from_status(pod_status: Any) -> tuple[str, str, str]:
+        """Map a single pod status (dict or K8s model) to a (state, reason, message) tuple."""
+        if isinstance(pod_status, dict):
+            pod_ip = pod_status.get("podIP")
+            pod_phase = pod_status.get("phase")
+        else:
+            pod_ip = getattr(pod_status, "pod_ip", None)
+            pod_phase = getattr(pod_status, "phase", None)
+        if pod_ip and pod_phase == "Running":
+            return (
+                "Running",
+                "POD_READY",
+                "Pod is running with IP assigned",
+            )
+        if pod_ip:
+            return (
+                "Allocated",
+                "IP_ASSIGNED",
+                "Pod has IP assigned but not running yet",
+            )
+        return (
+            "Pending",
+            "POD_SCHEDULED",
+            "Pod is scheduled but waiting for IP assignment",
+        )
 
     def get_endpoint_info(self, workload: Dict[str, Any], port: int, sandbox_id: str) -> Optional[Endpoint]:
         ingress_endpoint = format_ingress_endpoint(self.ingress_config, sandbox_id, port)

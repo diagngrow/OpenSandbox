@@ -29,7 +29,7 @@ from opensandbox_server.config import (
     INGRESS_MODE_GATEWAY,
 )
 from opensandbox_server.services.helpers import format_ingress_endpoint
-from opensandbox_server.api.schema import Endpoint, ImageSpec, NetworkPolicy, PlatformSpec, Volume
+from opensandbox_server.api.schema import Endpoint, ImageAuth, ImageSpec, NetworkPolicy, PlatformSpec, Volume
 from opensandbox_server.services.k8s.image_pull_secret_helper import (
     build_image_pull_secret,
     build_image_pull_secret_name,
@@ -126,16 +126,7 @@ class BatchSandboxProvider(WorkloadProvider):
             logger.info(f"Using Kubernetes RuntimeClass '{self.runtime_class}' for sandbox {sandbox_id}")
 
         if extensions.get("poolRef"):
-            if platform is not None:
-                raise ValueError(
-                    "platform is not supported together with extensions.poolRef yet. "
-                    "Pool-level platform modeling is not available in this iteration."
-                )
-            if volumes:
-                raise ValueError(
-                    "Pool mode does not support volumes. "
-                    "Remove 'volumes' from request or use template mode."
-                )
+            self._validate_pool_mode_request(platform, volumes)
             return self._create_workload_from_pool(
                 batchsandbox_name=sandbox_id,
                 namespace=namespace,
@@ -184,22 +175,12 @@ class BatchSandboxProvider(WorkloadProvider):
             ],
         }
         if windows_profile:
-            apply_windows_profile_overrides(
+            self._apply_windows_profile(
                 pod_spec=pod_spec,
                 entrypoint=entrypoint,
                 env=env,
                 resource_limits=resource_limits,
                 disable_ipv6_for_egress=disable_ipv6_for_egress,
-            )
-            template = self.template_manager.get_base_template()
-            template_spec = (
-                template.get("spec", {})
-                .get("template", {})
-                .get("spec", {})
-            )
-            apply_windows_profile_arch_selector(
-                pod_spec=pod_spec,
-                template_spec=template_spec if isinstance(template_spec, dict) else {},
                 platform=platform,
             )
         else:
@@ -249,10 +230,7 @@ class BatchSandboxProvider(WorkloadProvider):
             runtime_manifest["metadata"]["annotations"] = annotations
 
         batchsandbox = self.template_manager.merge_with_runtime_values(runtime_manifest)
-        if expires_at is None:
-            batchsandbox["spec"].pop("expireTime", None)
-        else:
-            batchsandbox["spec"]["expireTime"] = expires_at.isoformat()
+        self._set_expire_time(batchsandbox, expires_at)
         self._merge_pod_spec_extras(batchsandbox, extra_volumes, extra_mounts)
         if platform is not None and not windows_profile:
             merged_pod_spec = batchsandbox.get("spec", {}).get("template", {}).get("spec", {})
@@ -267,36 +245,101 @@ class BatchSandboxProvider(WorkloadProvider):
         )
 
         if image_spec.auth:
-            secret = build_image_pull_secret(
-                sandbox_id=sandbox_id,
-                image_uri=image_spec.uri,
-                auth=image_spec.auth,
-                owner_uid=created["metadata"]["uid"],
-                owner_api_version=f"{self.group}/{self.version}",
-                owner_kind="BatchSandbox",
-            )
-            try:
-                self.k8s_client.create_secret(namespace=namespace, body=secret)
-                logger.info(f"Created imagePullSecret for sandbox {sandbox_id}")
-            except Exception:
-                logger.warning(f"Failed to create imagePullSecret for sandbox {sandbox_id}, rolling back BatchSandbox")
-                try:
-                    self.k8s_client.delete_custom_object(
-                        group=self.group,
-                        version=self.version,
-                        namespace=namespace,
-                        plural=self.plural,
-                        name=sandbox_id,
-                        grace_period_seconds=0,
-                    )
-                except Exception as del_exc:
-                    logger.warning(f"Failed to rollback BatchSandbox {sandbox_id}: {del_exc}")
-                raise
+            self._create_image_pull_secret_or_rollback(sandbox_id, namespace, image_spec.uri, image_spec.auth, created)
 
         return {
             "name": created["metadata"]["name"],
             "uid": created["metadata"]["uid"],
         }
+
+    @staticmethod
+    def _validate_pool_mode_request(
+        platform: Optional[PlatformSpec],
+        volumes: Optional[List[Volume]],
+    ) -> None:
+        if platform is not None:
+            raise ValueError(
+                "platform is not supported together with extensions.poolRef yet. "
+                "Pool-level platform modeling is not available in this iteration."
+            )
+        if volumes:
+            raise ValueError(
+                "Pool mode does not support volumes. "
+                "Remove 'volumes' from request or use template mode."
+            )
+
+    @staticmethod
+    def _set_expire_time(batchsandbox: Dict[str, Any], expires_at: Optional[datetime]) -> None:
+        if expires_at is None:
+            batchsandbox["spec"].pop("expireTime", None)
+        else:
+            batchsandbox["spec"]["expireTime"] = expires_at.isoformat()
+
+    def _create_image_pull_secret_or_rollback(
+        self,
+        sandbox_id: str,
+        namespace: str,
+        image_uri: str,
+        image_auth: ImageAuth,
+        created: Dict[str, Any],
+    ) -> None:
+        """Create the imagePullSecret owned by the BatchSandbox; delete the BatchSandbox on failure."""
+        secret = build_image_pull_secret(
+            sandbox_id=sandbox_id,
+            image_uri=image_uri,
+            auth=image_auth,
+            owner_uid=created["metadata"]["uid"],
+            owner_api_version=f"{self.group}/{self.version}",
+            owner_kind="BatchSandbox",
+        )
+        try:
+            self.k8s_client.create_secret(namespace=namespace, body=secret)
+            logger.info(f"Created imagePullSecret for sandbox {sandbox_id}")
+        except Exception:
+            logger.warning(f"Failed to create imagePullSecret for sandbox {sandbox_id}, rolling back BatchSandbox")
+            try:
+                self.k8s_client.delete_custom_object(
+                    group=self.group,
+                    version=self.version,
+                    namespace=namespace,
+                    plural=self.plural,
+                    name=sandbox_id,
+                    grace_period_seconds=0,
+                )
+            except Exception as del_exc:
+                logger.warning(f"Failed to rollback BatchSandbox {sandbox_id}: {del_exc}")
+            raise
+
+    def _base_template_pod_spec(self) -> Dict[str, Any]:
+        template = self.template_manager.get_base_template()
+        template_spec = (
+            template.get("spec", {})
+            .get("template", {})
+            .get("spec", {})
+        )
+        return template_spec if isinstance(template_spec, dict) else {}
+
+    def _apply_windows_profile(
+        self,
+        pod_spec: Dict[str, Any],
+        entrypoint: List[str],
+        env: Dict[str, str],
+        resource_limits: Dict[str, str],
+        disable_ipv6_for_egress: bool,
+        platform: Optional[PlatformSpec],
+    ) -> None:
+        apply_windows_profile_overrides(
+            pod_spec=pod_spec,
+            entrypoint=entrypoint,
+            env=env,
+            resource_limits=resource_limits,
+            disable_ipv6_for_egress=disable_ipv6_for_egress,
+        )
+        apply_windows_profile_arch_selector(
+            pod_spec=pod_spec,
+            template_spec=self._base_template_pod_spec(),
+            platform=platform,
+        )
 
     def _apply_platform_node_selector(
         self,
@@ -306,15 +349,9 @@ class BatchSandboxProvider(WorkloadProvider):
         if platform is None:
             return
 
-        template = self.template_manager.get_base_template()
-        template_spec = (
-            template.get("spec", {})
-            .get("template", {})
-            .get("spec", {})
-        )
         WorkloadProvider.apply_platform_node_selector(
             pod_spec=pod_spec,
-            template_spec=template_spec if isinstance(template_spec, dict) else {},
+            template_spec=self._base_template_pod_spec(),
             platform=platform,
         )
     
@@ -402,15 +439,7 @@ class BatchSandboxProvider(WorkloadProvider):
 
         volumes = spec.get("volumes", []) or []
         if isinstance(volumes, list) and extra_volumes:
-            existing = {v.get("name") for v in volumes if isinstance(v, dict)}
-            for vol in extra_volumes:
-                if not isinstance(vol, dict):
-                    continue
-                name = vol.get("name")
-                if not name or name in existing:
-                    continue
-                volumes.append(vol)
-                existing.add(name)
+            self._append_missing_by_name(volumes, extra_volumes)
             spec["volumes"] = volumes
 
         containers = spec.get("containers", []) or []
@@ -419,16 +448,21 @@ class BatchSandboxProvider(WorkloadProvider):
         main_container = containers[0]
         mounts = main_container.get("volumeMounts", []) or []
         if isinstance(mounts, list) and extra_mounts:
-            existing = {m.get("name") for m in mounts if isinstance(m, dict)}
-            for mnt in extra_mounts:
-                if not isinstance(mnt, dict):
-                    continue
-                name = mnt.get("name")
-                if not name or name in existing:
-                    continue
-                mounts.append(mnt)
-                existing.add(name)
+            self._append_missing_by_name(mounts, extra_mounts)
             main_container["volumeMounts"] = mounts
+
+    @staticmethod
+    def _append_missing_by_name(items: list[Any], extras: list[Any]) -> None:
+        """Append dict entries from `extras` whose non-empty name is not already in `items`."""
+        existing = {item.get("name") for item in items if isinstance(item, dict)}
+        for extra in extras:
+            if not isinstance(extra, dict):
+                continue
+            name = extra.get("name")
+            if not name or name in existing:
+                continue
+            items.append(extra)
+            existing.add(name)
 
     def _build_task_template(
         self,

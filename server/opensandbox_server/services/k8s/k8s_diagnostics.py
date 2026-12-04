@@ -22,6 +22,7 @@ by querying K8s Pod state and events. Mixed into KubernetesSandboxService.
 from __future__ import annotations
 
 import re
+from typing import Any, Callable
 
 from fastapi import HTTPException, status
 
@@ -39,6 +40,101 @@ def _parse_since(since: str) -> int:
     value, unit = int(m.group(1)), m.group(2)
     multipliers = {"s": 1, "m": 60, "h": 3600, "d": 86400}
     return value * multipliers[unit]
+
+
+def _format_section(title: str, items, formatter: Callable[[Any], list[str]]) -> list[str]:
+    """Render a blank line, a section title and each formatted item; nothing when items is empty."""
+    if not items:
+        return []
+    lines = ["", title]
+    for item in items:
+        lines.extend(formatter(item))
+    return lines
+
+
+def _format_label(item: tuple[str, str]) -> list[str]:
+    k, v = item
+    return [f"  {k}={v}"]
+
+
+def _format_pod_header(meta, spec, pod_status) -> list[str]:
+    lines: list[str] = []
+    lines.append(f"Pod Name:       {meta.name}")
+    lines.append(f"Namespace:      {meta.namespace}")
+    lines.append(f"Node:           {spec.node_name or 'N/A'}")
+    lines.append(f"Phase:          {pod_status.phase if pod_status else 'Unknown'}")
+    lines.append(f"Pod IP:         {pod_status.pod_ip if pod_status else 'N/A'}")
+    lines.append(f"Host IP:        {pod_status.host_ip if pod_status else 'N/A'}")
+    lines.append(f"Start Time:     {pod_status.start_time if pod_status else 'N/A'}")
+
+    if spec.runtime_class_name:
+        lines.append(f"Runtime Class:  {spec.runtime_class_name}")
+    return lines
+
+
+def _format_container_state(state) -> list[str]:
+    if state.running:
+        return [f"    State:          Running (since {state.running.started_at})"]
+    if state.waiting:
+        lines = [f"    State:          Waiting ({state.waiting.reason})"]
+        if state.waiting.message:
+            lines.append(f"    Message:        {state.waiting.message}")
+        return lines
+    if state.terminated:
+        t = state.terminated
+        lines = [f"    State:          Terminated (exit={t.exit_code}, reason={t.reason})"]
+        if t.message:
+            lines.append(f"    Message:        {t.message}")
+        return lines
+    return []
+
+
+def _format_container_status(cs) -> list[str]:
+    lines: list[str] = [
+        f"  {cs.name}:",
+        f"    Ready:          {cs.ready}",
+        f"    Restart Count:  {cs.restart_count}",
+        f"    Image:          {cs.image}",
+    ]
+    if cs.state:
+        lines.extend(_format_container_state(cs.state))
+    if cs.last_state and cs.last_state.terminated:
+        t = cs.last_state.terminated
+        lines.append(f"    Last State:     Terminated (exit={t.exit_code}, reason={t.reason})")
+    return lines
+
+
+def _format_init_container_status(cs) -> list[str]:
+    lines: list[str] = [
+        f"  {cs.name}:",
+        f"    Ready:          {cs.ready}",
+    ]
+    if not cs.state:
+        return lines
+    if cs.state.terminated:
+        t = cs.state.terminated
+        lines.append(f"    State:          Terminated (exit={t.exit_code}, reason={t.reason})")
+    elif cs.state.waiting:
+        lines.append(f"    State:          Waiting ({cs.state.waiting.reason})")
+    return lines
+
+
+def _format_condition(cond) -> list[str]:
+    lines = [f"  {cond.type}: {cond.status} (reason={cond.reason or 'N/A'})"]
+    if cond.message:
+        lines.append(f"    Message: {cond.message}")
+    return lines
+
+
+def _format_container_resources(container) -> list[str]:
+    if not container.resources:
+        return []
+    lines = [f"  {container.name}:"]
+    if container.resources.requests:
+        lines.append(f"    Requests: {dict(container.resources.requests)}")
+    if container.resources.limits:
+        lines.append(f"    Limits:   {dict(container.resources.limits)}")
+    return lines
 
 
 class K8sDiagnosticsMixin:
@@ -94,85 +190,32 @@ class K8sDiagnosticsMixin:
         spec = pod.spec
         pod_status = pod.status
 
-        lines: list[str] = []
-        lines.append(f"Pod Name:       {meta.name}")
-        lines.append(f"Namespace:      {meta.namespace}")
-        lines.append(f"Node:           {spec.node_name or 'N/A'}")
-        lines.append(f"Phase:          {pod_status.phase if pod_status else 'Unknown'}")
-        lines.append(f"Pod IP:         {pod_status.pod_ip if pod_status else 'N/A'}")
-        lines.append(f"Host IP:        {pod_status.host_ip if pod_status else 'N/A'}")
-        lines.append(f"Start Time:     {pod_status.start_time if pod_status else 'N/A'}")
-
-        if spec.runtime_class_name:
-            lines.append(f"Runtime Class:  {spec.runtime_class_name}")
-
-        # Container statuses
-        if pod_status and pod_status.container_statuses:
-            lines.append("")
-            lines.append("Containers:")
-            for cs in pod_status.container_statuses:
-                lines.append(f"  {cs.name}:")
-                lines.append(f"    Ready:          {cs.ready}")
-                lines.append(f"    Restart Count:  {cs.restart_count}")
-                lines.append(f"    Image:          {cs.image}")
-                if cs.state:
-                    if cs.state.running:
-                        lines.append(f"    State:          Running (since {cs.state.running.started_at})")
-                    elif cs.state.waiting:
-                        lines.append(f"    State:          Waiting ({cs.state.waiting.reason})")
-                        if cs.state.waiting.message:
-                            lines.append(f"    Message:        {cs.state.waiting.message}")
-                    elif cs.state.terminated:
-                        t = cs.state.terminated
-                        lines.append(f"    State:          Terminated (exit={t.exit_code}, reason={t.reason})")
-                        if t.message:
-                            lines.append(f"    Message:        {t.message}")
-                if cs.last_state and cs.last_state.terminated:
-                    t = cs.last_state.terminated
-                    lines.append(f"    Last State:     Terminated (exit={t.exit_code}, reason={t.reason})")
-
-        # Init container statuses
-        if pod_status and pod_status.init_container_statuses:
-            lines.append("")
-            lines.append("Init Containers:")
-            for cs in pod_status.init_container_statuses:
-                lines.append(f"  {cs.name}:")
-                lines.append(f"    Ready:          {cs.ready}")
-                if cs.state:
-                    if cs.state.terminated:
-                        t = cs.state.terminated
-                        lines.append(f"    State:          Terminated (exit={t.exit_code}, reason={t.reason})")
-                    elif cs.state.waiting:
-                        lines.append(f"    State:          Waiting ({cs.state.waiting.reason})")
-
-        # Conditions
-        if pod_status and pod_status.conditions:
-            lines.append("")
-            lines.append("Conditions:")
-            for cond in pod_status.conditions:
-                lines.append(f"  {cond.type}: {cond.status} (reason={cond.reason or 'N/A'})")
-                if cond.message:
-                    lines.append(f"    Message: {cond.message}")
-
-        # Labels
-        if meta.labels:
-            lines.append("")
-            lines.append("Labels:")
-            for k, v in sorted(meta.labels.items()):
-                lines.append(f"  {k}={v}")
-
-        # Resource requests/limits
-        if spec.containers:
-            lines.append("")
-            lines.append("Resources:")
-            for container in spec.containers:
-                if container.resources:
-                    lines.append(f"  {container.name}:")
-                    if container.resources.requests:
-                        lines.append(f"    Requests: {dict(container.resources.requests)}")
-                    if container.resources.limits:
-                        lines.append(f"    Limits:   {dict(container.resources.limits)}")
-
+        lines: list[str] = _format_pod_header(meta, spec, pod_status)
+        lines.extend(_format_section(
+            "Containers:",
+            pod_status.container_statuses if pod_status else None,
+            _format_container_status,
+        ))
+        lines.extend(_format_section(
+            "Init Containers:",
+            pod_status.init_container_statuses if pod_status else None,
+            _format_init_container_status,
+        ))
+        lines.extend(_format_section(
+            "Conditions:",
+            pod_status.conditions if pod_status else None,
+            _format_condition,
+        ))
+        lines.extend(_format_section(
+            "Labels:",
+            sorted(meta.labels.items()) if meta.labels else None,
+            _format_label,
+        ))
+        lines.extend(_format_section(
+            "Resources:",
+            spec.containers,
+            _format_container_resources,
+        ))
         return "\n".join(lines)
 
     def get_sandbox_events(self, sandbox_id: str, limit: int = 50) -> str:

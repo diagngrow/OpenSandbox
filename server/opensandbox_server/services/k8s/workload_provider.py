@@ -23,6 +23,10 @@ from typing import Dict, List, Any, Optional
 from opensandbox_server.api.schema import Endpoint, ImageSpec, NetworkPolicy, PlatformSpec, Volume
 from opensandbox_server.config import EGRESS_MODE_DNS
 
+OS_LABEL_KEY = "kubernetes.io/os"
+ARCH_LABEL_KEY = "kubernetes.io/arch"
+PLATFORM_LABEL_KEYS = (OS_LABEL_KEY, ARCH_LABEL_KEY)
+
 
 class WorkloadProvider(ABC):
     """
@@ -244,40 +248,41 @@ class WorkloadProvider(ABC):
         """
         if not isinstance(pod_spec, dict):
             return False, False
-        has_platform_constraints = False
-        has_non_platform_constraints = False
-
         node_selector = pod_spec.get("nodeSelector", {})
-        if isinstance(node_selector, dict):
-            for key in node_selector.keys():
-                if key in ("kubernetes.io/os", "kubernetes.io/arch"):
-                    has_platform_constraints = True
-                else:
-                    has_non_platform_constraints = True
+        selector_keys = list(node_selector.keys()) if isinstance(node_selector, dict) else []
 
+        affinity_keys: List[Any] = []
+        for term in WorkloadProvider._required_node_selector_terms(pod_spec):
+            affinity_keys.extend(WorkloadProvider._match_expression_keys(term))
+
+        has_platform_constraints = any(key in PLATFORM_LABEL_KEYS for key in selector_keys + affinity_keys)
+        # nodeSelector: any other key counts; affinity: only non-empty string keys count.
+        has_non_platform_constraints = any(key not in PLATFORM_LABEL_KEYS for key in selector_keys) or any(
+            key not in PLATFORM_LABEL_KEYS and isinstance(key, str) and key for key in affinity_keys
+        )
+        return has_platform_constraints, has_non_platform_constraints
+
+    @staticmethod
+    def _required_node_selector_terms(pod_spec: Dict[str, Any]) -> List[Any]:
+        """Return requiredDuringScheduling nodeSelectorTerms, or [] when absent/malformed."""
         affinity = pod_spec.get("affinity", {})
         if not isinstance(affinity, dict):
-            return has_platform_constraints, has_non_platform_constraints
+            return []
         node_affinity = affinity.get("nodeAffinity", {})
         if not isinstance(node_affinity, dict):
-            return has_platform_constraints, has_non_platform_constraints
+            return []
         required = node_affinity.get("requiredDuringSchedulingIgnoredDuringExecution", {})
         if not isinstance(required, dict):
-            return has_platform_constraints, has_non_platform_constraints
+            return []
         terms = required.get("nodeSelectorTerms", [])
-        if not isinstance(terms, list):
-            return has_platform_constraints, has_non_platform_constraints
-        for term in terms:
-            expressions = term.get("matchExpressions", []) if isinstance(term, dict) else []
-            if not isinstance(expressions, list):
-                continue
-            for expr in expressions:
-                key = expr.get("key") if isinstance(expr, dict) else None
-                if key in ("kubernetes.io/os", "kubernetes.io/arch"):
-                    has_platform_constraints = True
-                elif isinstance(key, str) and key:
-                    has_non_platform_constraints = True
-        return has_platform_constraints, has_non_platform_constraints
+        return terms if isinstance(terms, list) else []
+
+    @staticmethod
+    def _match_expression_keys(term: Any) -> List[Any]:
+        expressions = term.get("matchExpressions", []) if isinstance(term, dict) else []
+        if not isinstance(expressions, list):
+            return []
+        return [expr.get("key") if isinstance(expr, dict) else None for expr in expressions]
 
     @staticmethod
     def apply_platform_node_selector(
@@ -293,8 +298,8 @@ class WorkloadProvider(ABC):
             template_selector = {}
 
         requested = {
-            "kubernetes.io/os": platform.os,
-            "kubernetes.io/arch": platform.arch,
+            OS_LABEL_KEY: platform.os,
+            ARCH_LABEL_KEY: platform.arch,
         }
         for key, value in requested.items():
             existing = template_selector.get(key)
@@ -334,8 +339,8 @@ class WorkloadProvider(ABC):
             return
 
         requested = {
-            "kubernetes.io/os": platform.os,
-            "kubernetes.io/arch": platform.arch,
+            OS_LABEL_KEY: platform.os,
+            ARCH_LABEL_KEY: platform.arch,
         }
         if any(
             WorkloadProvider.node_selector_term_satisfiable(term, requested)
@@ -358,26 +363,24 @@ class WorkloadProvider(ABC):
         if not isinstance(expressions, list):
             expressions = []
 
-        for expr in expressions:
-            if not isinstance(expr, dict):
-                continue
-            key = expr.get("key")
-            if key not in requested:
-                continue
-            operator = expr.get("operator")
-            values = expr.get("values", [])
-            if not isinstance(values, list):
-                values = []
-            value = requested[key]
+        return all(
+            WorkloadProvider._match_expression_allows(expr, requested[expr["key"]])
+            for expr in expressions
+            if isinstance(expr, dict) and expr.get("key") in requested
+        )
 
-            if operator == "In" and value not in values:
-                return False
-            if operator == "NotIn" and value in values:
-                return False
-            if operator == "DoesNotExist":
-                return False
+    @staticmethod
+    def _match_expression_allows(expr: Dict[str, Any], value: str) -> bool:
+        operator = expr.get("operator")
+        values = expr.get("values", [])
+        if not isinstance(values, list):
+            values = []
 
-        return True
+        if operator == "In" and value not in values:
+            return False
+        if operator == "NotIn" and value in values:
+            return False
+        return operator != "DoesNotExist"
 
     @staticmethod
     def is_platform_unschedulable(
@@ -404,7 +407,7 @@ class WorkloadProvider(ABC):
         )
         if any(indicator in normalized for indicator in transient_capacity_indicators):
             return False
-        if "kubernetes.io/os" in normalized or "kubernetes.io/arch" in normalized:
+        if OS_LABEL_KEY in normalized or ARCH_LABEL_KEY in normalized:
             return True
         # kube-scheduler often emits generic affinity/selector mismatch text
         # without explicit label keys when nodeSelector/nodeAffinity is unsatisfied.

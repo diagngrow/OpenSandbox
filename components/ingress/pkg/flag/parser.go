@@ -37,5 +37,9 @@ func InitFlags() {
 
 	flag.StringVar(&SecureAccessKeys, "secure-access-keys", "", "OSEP-0011 verification keys: a=base64,b=base64 (comma-separated; key_id is 1 char [0-9a-z])")
 
+	flag.StringVar(&TLSCertFile, "tls-cert-file", "", "Path to a PEM certificate (chain); enables HTTPS together with --tls-key-file")
+	flag.StringVar(&TLSKeyFile, "tls-key-file", "", "Path to the PEM private key matching --tls-cert-file")
+	flag.StringVar(&WebSocketAllowedOrigins, "websocket-allowed-origins", "", "Comma-separated browser origins (scheme://host[:port]) allowed to open WebSocket connections in addition to same-origin requests; \"*\" allows any origin")
+
 	flag.Parse()
 }

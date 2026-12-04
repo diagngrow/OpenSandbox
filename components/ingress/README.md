@@ -18,6 +18,14 @@ go run main.go \
 ```
 Endpoints: `/` (proxy), `/status.ok` (health).
 
+## Transport Security
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--tls-cert-file` | `""` | PEM certificate (chain). Together with `--tls-key-file`, the listener serves HTTPS (TLS 1.2+). Leave both empty only when TLS is terminated in front of the ingress (load balancer, service mesh). |
+| `--tls-key-file` | `""` | PEM private key matching `--tls-cert-file`. |
+| `--websocket-allowed-origins` | `""` | Comma-separated browser origins (`scheme://host[:port]`) allowed to open WebSocket connections. Clients without an `Origin` header (SDKs, CLIs) and same-origin browsers (Origin host equals the requested `Host` or `X-Forwarded-Host`) are always accepted. `*` restores the former accept-any-origin behavior. |
+
 ## Routing Modes
 
 The ingress supports two routing modes for discovering sandbox instances:

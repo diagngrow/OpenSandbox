@@ -66,6 +66,7 @@ Example files in this repository:
 | `eip` | string \| omitted | `null` | Public IP or hostname used as the **host part** when the server returns sandbox endpoint URLs (notably Docker runtime). |
 | `max_sandbox_timeout_seconds` | integer \| omitted | `null` | Upper bound on sandbox TTL in seconds for **create** requests that specify `timeout`. Must be ≥ **60** if set. Omit to disable the server-side cap. |
 | `timeout_keep_alive` | integer | `30` | Idle keep-alive timeout (seconds) passed to uvicorn. |
+| `cors_allow_origins` | array of strings | `[]` | Browser origins allowed to call the API cross-origin (CORS), e.g. `["https://console.example.com"]`. Empty disables CORS headers (cross-origin browser calls are refused). `["*"]` allows any origin **without** credentials. Before this option existed the server answered every origin with `*`; set `["*"]` to keep that behavior. |
 
 ---
 

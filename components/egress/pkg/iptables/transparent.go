@@ -16,7 +16,6 @@ package iptables
 
 import (
 	"fmt"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -56,7 +55,7 @@ func SetupTransparentHTTP(localPort int, mitmUID uint32) error {
 
 	rules := transparentHTTPRules(localPort, mitmUID, "-A")
 	for _, args := range rules {
-		if output, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		if output, err := runRule(args); err != nil {
 			return fmt.Errorf("iptables transparent: %v (output: %s)", err, output)
 		}
 	}
@@ -74,7 +73,7 @@ func RemoveTransparentHTTP(localPort int, mitmUID uint32) {
 	rules := transparentHTTPRules(localPort, mitmUID, "-D")
 	for i := len(rules) - 1; i >= 0; i-- {
 		args := rules[i]
-		if output, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		if output, err := runRule(args); err != nil {
 			log.Warnf("iptables transparent remove rule (ignored): %v (output: %s)", err, strings.TrimSpace(string(output)))
 		}
 	}

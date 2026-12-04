@@ -120,6 +120,39 @@ def test_sqlite_snapshot_repository_lists_and_updates_records(tmp_path) -> None:
     assert loaded.restore_config.image == "registry.example.com/snapshots/snap-001:v2"
 
 
+def test_sqlite_snapshot_repository_list_filters_are_bound_parameters(tmp_path) -> None:
+    repo = SQLiteSnapshotRepository(tmp_path / "snapshots.db")
+    now = datetime.utcnow()
+    repo.create(_record("snap-001", "sbx-001", now))
+    repo.create(_record("snap-002", "sbx-001", now + timedelta(seconds=1), state=SnapshotState.READY))
+    repo.create(_record("snap-003", "sbx-002", now + timedelta(seconds=2), state=SnapshotState.FAILED))
+
+    unfiltered = repo.list(SnapshotListQuery(page=1, page_size=10))
+    assert unfiltered.total_items == 3
+    assert [item.id for item in unfiltered.items] == ["snap-003", "snap-002", "snap-001"]
+
+    multi_state = repo.list(
+        SnapshotListQuery(page=1, page_size=10, states=["Ready", "Failed"])
+    )
+    assert multi_state.total_items == 2
+    assert [item.id for item in multi_state.items] == ["snap-003", "snap-002"]
+
+    paged = repo.list(SnapshotListQuery(page=2, page_size=2))
+    assert paged.total_items == 3
+    assert [item.id for item in paged.items] == ["snap-001"]
+
+    injected = repo.list(
+        SnapshotListQuery(
+            page=1,
+            page_size=10,
+            source_sandbox_id="sbx-001' OR '1'='1",
+            states=["Ready') OR ('1'='1"],
+        )
+    )
+    assert injected.total_items == 0
+    assert injected.items == []
+
+
 def test_sqlite_snapshot_repository_update_if_state_is_atomic(tmp_path) -> None:
     repo = SQLiteSnapshotRepository(tmp_path / "snapshots.db")
     now = datetime.utcnow()

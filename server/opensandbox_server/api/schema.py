@@ -24,6 +24,14 @@ from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, RootModel, model_validator
 
+# Upper bounds for client-supplied arrays (mirrors `maxItems` in specs/sandbox-lifecycle.yml).
+MAX_ENTRYPOINT_ITEMS = 1024
+MAX_VOLUMES = 256
+MAX_EGRESS_RULES = 4096
+MAX_ACCESS_MODES = 8
+MAX_OSSFS_OPTIONS = 256
+MAX_STATE_FILTERS = 16
+
 
 # ============================================================================
 # Image Specification
@@ -113,6 +121,7 @@ class NetworkPolicy(BaseModel):
     )
     egress: list[NetworkRule] = Field(
         default_factory=list,
+        max_length=MAX_EGRESS_RULES,
         description="Ordered egress rules. Empty/omitted yields allow-all at startup.",
     )
 
@@ -208,6 +217,7 @@ class PVC(BaseModel):
     access_modes: Optional[List[str]] = Field(
         None,
         alias="accessModes",
+        max_length=MAX_ACCESS_MODES,
         description=(
             "Access modes for auto-created PVCs (e.g. ['ReadWriteOnce']). "
             "Defaults to ['ReadWriteOnce'] when omitted. Ignored for Docker volumes."
@@ -245,6 +255,7 @@ class OSSFS(BaseModel):
     )
     options: Optional[List[str]] = Field(
         None,
+        max_length=MAX_OSSFS_OPTIONS,
         description=(
             "Additional ossfs mount options. Runtime encodes options by version: "
             "1.0 => 'ossfs ... -o <option>', 2.0 => 'ossfs2 config line --<option>'. "
@@ -419,6 +430,7 @@ class CreateSandboxRequest(BaseModel):
     entrypoint: Optional[List[str]] = Field(
         None,
         min_length=1,
+        max_length=MAX_ENTRYPOINT_ITEMS,
         description=(
             "The command to execute as the sandbox's entry process. "
             "Required when image is provided. Optional when snapshotId is provided; "
@@ -445,6 +457,7 @@ class CreateSandboxRequest(BaseModel):
     )
     volumes: Optional[List[Volume]] = Field(
         None,
+        max_length=MAX_VOLUMES,
         description=(
             "Storage mounts for the sandbox. Each volume entry specifies a named backend-specific "
             "storage source and common mount settings. Exactly one backend type must be specified per volume entry."

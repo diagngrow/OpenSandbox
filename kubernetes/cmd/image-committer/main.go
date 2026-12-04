@@ -27,8 +27,31 @@ import (
 	"syscall"
 )
 
+// commandCombinedOutput runs nerdctl with the given arguments. Only the nerdctl
+// binary is allowed; arguments are passed directly to execve (no shell).
 var commandCombinedOutput = func(name string, args ...string) ([]byte, error) {
-	return exec.Command(name, args...).CombinedOutput()
+	if name != "nerdctl" {
+		return nil, fmt.Errorf("refusing to execute unexpected binary %q", name)
+	}
+	return exec.Command("nerdctl", args...).CombinedOutput()
+}
+
+// validatePositionalArg rejects values that could be interpreted by nerdctl as
+// option flags (leading '-') or that contain whitespace/control characters.
+// Image references and container IDs never legitimately contain those.
+func validatePositionalArg(kind, value string) error {
+	if value == "" {
+		return fmt.Errorf("empty %s", kind)
+	}
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("invalid %s %q: must not start with '-'", kind, value)
+	}
+	for _, r := range value {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid %s %q: contains whitespace or control characters", kind, value)
+		}
+	}
+	return nil
 }
 
 var terminationMessagePath = "/dev/termination-log"
@@ -362,6 +385,9 @@ func getContainerIDByNerdctl(podName, podNamespace, containerName string) (strin
 
 // pauseContainer uses nerdctl to pause a container
 func pauseContainer(containerID string) error {
+	if err := validatePositionalArg("container ID", containerID); err != nil {
+		return err
+	}
 	fmt.Printf("Pausing container %s...\n", containerID)
 	args := append(nerdctlBaseArgs(), "pause", containerID)
 	cmd := exec.Command("nerdctl", args...)
@@ -375,6 +401,9 @@ func pauseContainer(containerID string) error {
 
 // resumeContainer uses nerdctl to resume a container
 func resumeContainer(containerID string) error {
+	if err := validatePositionalArg("container ID", containerID); err != nil {
+		return err
+	}
 	fmt.Printf("Resuming container %s...\n", containerID)
 	args := append(nerdctlBaseArgs(), "unpause", containerID)
 	cmd := exec.Command("nerdctl", args...)
@@ -409,6 +438,12 @@ func resumeAllPausedContainers() {
 
 // commitContainer uses nerdctl to commit a container to an image
 func commitContainer(containerID, targetImage string) error {
+	if err := validatePositionalArg("container ID", containerID); err != nil {
+		return err
+	}
+	if err := validatePositionalArg("target image", targetImage); err != nil {
+		return err
+	}
 	fmt.Printf("Committing container %s to image %s...\n", containerID, targetImage)
 	args := append(nerdctlBaseArgs(), "commit", containerID, targetImage)
 	cmd := exec.Command("nerdctl", args...)
@@ -423,6 +458,9 @@ func commitContainer(containerID, targetImage string) error {
 // nerdctl push does not support --username/--password flags, so we use
 // nerdctl login first, then nerdctl push with --insecure-registry.
 func pushImage(targetImage string) error {
+	if err := validatePositionalArg("target image", targetImage); err != nil {
+		return err
+	}
 	fmt.Printf("Pushing image %s...\n", targetImage)
 
 	// Parse registry host from target image
@@ -560,6 +598,9 @@ func isPrivate172Registry(registryHost string) bool {
 
 // getImageDigest uses nerdctl to get the digest of the image
 func getImageDigest(imageRef string) (string, error) {
+	if err := validatePositionalArg("image reference", imageRef); err != nil {
+		return "", err
+	}
 	args := append(nerdctlBaseArgs(), "inspect", "--format", "{{.Id}}", imageRef)
 	output, err := commandCombinedOutput("nerdctl", args...)
 	if err != nil {

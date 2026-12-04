@@ -63,6 +63,9 @@ func (c *FilesystemController) GetFilesInfo() {
 	defer rec.Finish(c.basicController)
 
 	paths := c.ctx.QueryArray("path")
+	if c.rejectOversizedBatch(len(paths)) {
+		return
+	}
 	if len(paths) == 0 {
 		rec.MarkSuccess()
 		c.RespondSuccess(make(map[string]model.FileInfo))
@@ -89,6 +92,9 @@ func (c *FilesystemController) RemoveFiles() {
 	defer rec.Finish(c.basicController)
 
 	paths := c.ctx.QueryArray("path")
+	if c.rejectOversizedBatch(len(paths)) {
+		return
+	}
 	for _, filePath := range paths {
 		if err := DeleteFile(filePath); err != nil {
 			c.RespondError(
@@ -150,6 +156,10 @@ func (c *FilesystemController) RenameFiles() {
 		return
 	}
 
+	if c.rejectOversizedBatch(len(request)) {
+		return
+	}
+
 	for _, renameItem := range request {
 		if err := RenameFile(renameItem); err != nil {
 			c.handleFileError(err)
@@ -193,6 +203,9 @@ func (c *FilesystemController) RemoveDirs() {
 	defer rec.Finish(c.basicController)
 
 	paths := c.ctx.QueryArray("path")
+	if c.rejectOversizedBatch(len(paths)) {
+		return
+	}
 	for _, dir := range paths {
 		resolvedDir, err := pathutil.ExpandPath(dir)
 		if err != nil {

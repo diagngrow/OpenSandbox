@@ -45,6 +45,7 @@ from opensandbox_server.api.lifecycle import router, sandbox_service, snapshot_s
 from opensandbox_server.api.proxy import router as proxy_router  # noqa: E402
 from opensandbox_server.integrations.renew_intent.proxy_renew import ProxyRenewCoordinator  # noqa: E402
 from opensandbox_server.middleware.auth import AuthMiddleware  # noqa: E402
+from opensandbox_server.middleware.cors import build_cors_options  # noqa: E402
 from opensandbox_server.middleware.request_id import RequestIdMiddleware  # noqa: E402
 from opensandbox_server.services.extension_service import require_extension_service  # noqa: E402
 from opensandbox_server.services.runtime_resolver import (  # noqa: E402
@@ -130,13 +131,9 @@ app.state.config = app_config
 # Middleware run in reverse order of addition: last added = first to run (outermost).
 # Add auth and CORS first so they run after RequestIdMiddleware.
 app.add_middleware(AuthMiddleware, config=app_config)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+_cors_options = build_cors_options(app_config.server.cors_allow_origins)
+if _cors_options is not None:
+    app.add_middleware(CORSMiddleware, **_cors_options)
 # RequestIdMiddleware last = outermost: runs first, so every response (including
 # 401 from AuthMiddleware) gets X-Request-ID and logs have request_id in context.
 app.add_middleware(RequestIdMiddleware)

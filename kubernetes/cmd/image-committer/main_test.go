@@ -114,3 +114,41 @@ func TestWriteSnapshotResultWritesTerminationMessage(t *testing.T) {
 		t.Fatalf("unexpected second result: %#v", result.Containers[1])
 	}
 }
+
+func TestValidatePositionalArg(t *testing.T) {
+	valid := []string{"registry.example.com/test/image:snap", "abc123def", "localhost:5000/a/b@sha256:abc"}
+	for _, v := range valid {
+		if err := validatePositionalArg("image", v); err != nil {
+			t.Fatalf("expected %q to be valid, got %v", v, err)
+		}
+	}
+	invalid := []string{"", "--insecure-registry", "-q", "image name", "image\nname", "image\x00"}
+	for _, v := range invalid {
+		if err := validatePositionalArg("image", v); err == nil {
+			t.Fatalf("expected %q to be rejected", v)
+		}
+	}
+}
+
+func TestGetImageDigestRejectsFlagLikeReference(t *testing.T) {
+	original := commandCombinedOutput
+	t.Cleanup(func() { commandCombinedOutput = original })
+	called := false
+	commandCombinedOutput = func(_ string, _ ...string) ([]byte, error) {
+		called = true
+		return []byte("sha256:abc123\n"), nil
+	}
+
+	if _, err := getImageDigest("--format=evil"); err == nil {
+		t.Fatal("expected flag-like image reference to be rejected")
+	}
+	if called {
+		t.Fatal("nerdctl must not be invoked for an invalid image reference")
+	}
+}
+
+func TestCommandCombinedOutputRejectsUnexpectedBinary(t *testing.T) {
+	if _, err := commandCombinedOutput("sh", "-c", "id"); err == nil {
+		t.Fatal("expected non-nerdctl binary to be rejected")
+	}
+}

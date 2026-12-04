@@ -15,12 +15,14 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	slogger "github.com/alibaba/opensandbox/internal/logger"
 	"github.com/gorilla/websocket"
@@ -35,12 +37,91 @@ var (
 	defaultUpgrader = &websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 1024,
-		// Allow any Origin: ingress sits behind trusted gateways where Host/Origin
-		// often diverge (e.g. browser UI vs internal target). gorilla's default
-		// same-origin check rejects those upgrades.
-		CheckOrigin: func(_ *http.Request) bool { return true },
+		// Origin is validated against the public host the client addressed
+		// (captured before the ingress rewrites Host to the internal target) and
+		// the configured allowlist. See checkWebSocketOrigin.
+		CheckOrigin: checkWebSocketOrigin,
 	}
+
+	// webSocketOriginPolicy holds the configured WebSocket origin allowlist.
+	webSocketOriginPolicy atomic.Pointer[originPolicy]
 )
+
+type originPolicy struct {
+	allowAny bool
+	origins  map[string]struct{}
+}
+
+type originalHostKey struct{}
+
+// SetWebSocketAllowedOrigins configures which browser origins may open
+// WebSocket connections through the ingress, in addition to same-origin
+// requests. Entries are "scheme://host[:port]"; a single "*" allows any origin
+// (legacy behavior). An empty list only allows same-origin and non-browser
+// (no Origin header) clients.
+func SetWebSocketAllowedOrigins(origins []string) {
+	p := &originPolicy{origins: map[string]struct{}{}}
+	for _, o := range origins {
+		o = strings.TrimSpace(o)
+		if o == "" {
+			continue
+		}
+		if o == "*" {
+			p.allowAny = true
+			continue
+		}
+		p.origins[normalizeOrigin(o)] = struct{}{}
+	}
+	webSocketOriginPolicy.Store(p)
+}
+
+// withOriginalHost records the Host the client addressed so the origin check
+// can still compare against it after the proxy rewrites r.Host.
+func withOriginalHost(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), originalHostKey{}, r.Host))
+}
+
+func normalizeOrigin(origin string) string {
+	return strings.ToLower(strings.TrimRight(strings.TrimSpace(origin), "/"))
+}
+
+// checkWebSocketOrigin protects against cross-site WebSocket hijacking:
+//   - requests without an Origin header (non-browser clients) are accepted;
+//   - same-origin requests (Origin host equals the addressed Host or the
+//     X-Forwarded-Host set by a fronting gateway) are accepted;
+//   - otherwise the Origin must be in the configured allowlist.
+func checkWebSocketOrigin(r *http.Request) bool {
+	origin := r.Header.Get(Origin)
+	if origin == "" {
+		return true
+	}
+	p := webSocketOriginPolicy.Load()
+	if p != nil && p.allowAny {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if p != nil {
+		if _, ok := p.origins[normalizeOrigin(u.Scheme+"://"+u.Host)]; ok {
+			return true
+		}
+	}
+	hosts := []string{r.Host}
+	if h, ok := r.Context().Value(originalHostKey{}).(string); ok && h != "" {
+		hosts = []string{h}
+	}
+	if xfh := r.Header.Get(XForwardedHost); xfh != "" {
+		hosts = append(hosts, strings.TrimSpace(strings.Split(xfh, ",")[0]))
+	}
+	for _, h := range hosts {
+		if h != "" && strings.EqualFold(u.Host, h) {
+			return true
+		}
+	}
+	return false
+}
 
 // WebSocketProxy is an HTTP Handler that takes an incoming WebSocket
 // connection and proxies it to another server.

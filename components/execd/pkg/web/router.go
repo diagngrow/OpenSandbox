@@ -15,6 +15,7 @@
 package web
 
 import (
+	"crypto/subtle"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -126,7 +127,7 @@ func accessTokenMiddleware(token string) gin.HandlerFunc {
 		}
 
 		requestedToken := ctx.GetHeader(model.ApiAccessTokenHeader)
-		if requestedToken == "" || requestedToken != token {
+		if requestedToken == "" || subtle.ConstantTimeCompare([]byte(requestedToken), []byte(token)) != 1 {
 			ctx.AbortWithStatusJSON(http.StatusUnauthorized, map[string]any{
 				"error": "Unauthorized: invalid or missing header " + model.ApiAccessTokenHeader,
 			})

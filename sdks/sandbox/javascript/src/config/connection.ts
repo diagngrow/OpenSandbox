@@ -230,7 +230,10 @@ function createTimedFetch(opts: {
       };
       // eslint-disable-next-line no-console
       console.log(
-        `[opensandbox:${label}] ->`,
+        // Constant format string: label/url are passed as arguments so any
+        // "%" sequences they contain are never interpreted as format directives.
+        "[opensandbox:%s] -> %s %s",
+        label,
         method,
         url,
         redactHeaders(mergedHeaders)
@@ -241,7 +244,13 @@ function createTimedFetch(opts: {
       const res = await baseFetch(input, mergedInit);
       if (debug) {
         // eslint-disable-next-line no-console
-        console.log(`[opensandbox:${label}] <-`, method, url, res.status);
+        console.log(
+          "[opensandbox:%s] <- %s %s %d",
+          label,
+          method,
+          url,
+          res.status
+        );
       }
       return res;
     } finally {

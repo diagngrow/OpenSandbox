@@ -184,3 +184,20 @@ func TestFormatContentDisposition(t *testing.T) {
 		})
 	}
 }
+
+func TestFilesystemControllerRejectsOversizedBatches(t *testing.T) {
+	q := url.Values{}
+	for i := 0; i <= maxFilesystemBatchItems; i++ {
+		q.Add("path", fmt.Sprintf("/nonexistent/%d", i))
+	}
+	ctrl, rec := newFilesystemController(t, http.MethodDelete, "/files?"+q.Encode(), nil)
+	ctrl.RemoveFiles()
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	items := make([]model.RenameFileItem, maxFilesystemBatchItems+1)
+	body, err := json.Marshal(items)
+	require.NoError(t, err)
+	ctrl, rec = newFilesystemController(t, http.MethodPost, "/files/mv", body)
+	ctrl.RenameFiles()
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}

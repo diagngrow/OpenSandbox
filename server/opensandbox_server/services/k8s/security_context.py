@@ -41,13 +41,15 @@ def build_security_context_from_dict(
         )
 
     privileged = security_context_dict.get("privileged")
+    run_as_user = security_context_dict.get("runAsUser")
 
-    if capabilities is None and privileged is None:
+    if capabilities is None and privileged is None and run_as_user is None:
         return None
 
     return V1SecurityContext(
         capabilities=capabilities,
         privileged=privileged,
+        run_as_user=run_as_user,
     )
 
 
@@ -71,5 +73,8 @@ def serialize_security_context_to_dict(
 
     if security_context.privileged is not None:
         result["privileged"] = security_context.privileged
+
+    if security_context.run_as_user is not None:
+        result["runAsUser"] = security_context.run_as_user
 
     return result if result else None

@@ -1,8 +1,16 @@
-FROM golang:1.25
+FROM golang:1.25.14
 
-# Install Delve (debugger) and Reflex (file watcher)
-RUN go install github.com/go-delve/delve/cmd/dlv@latest && \
-    go install github.com/cespare/reflex@latest
+# Install Delve (debugger) and Reflex (file watcher) at pinned versions
+RUN go install github.com/go-delve/delve/cmd/dlv@v1.27.2 && \
+    go install github.com/cespare/reflex@v0.3.2
+
+# Unprivileged default user (UID/GID >= 10000) owning the Go caches and workspace.
+# hack/debug-task.sh debugs task-executor in sidecar mode (nsenter into the main
+# container), which needs root: it opts in explicitly with `--user 0:0`.
+RUN groupadd --system --gid 10001 dev \
+    && useradd --system --uid 10001 --gid 10001 --create-home --shell /bin/bash dev \
+    && mkdir -p /workspace /go/.cache/go-build /go/pkg/mod \
+    && chown -R dev:dev /workspace /go
 
 WORKDIR /workspace
 
@@ -11,6 +19,12 @@ ENV GOCACHE=/go/.cache/go-build
 ENV GOMODCACHE=/go/pkg/mod
 # Expose ports
 EXPOSE 5758 2345
+
+# Healthy once the Delve headless server accepts connections (when one is running).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/2345"]
+
+USER dev:dev
 
 # The default command will be overridden by the script, but we can set a safe default
 CMD ["bash"]

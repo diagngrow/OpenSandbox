@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Build the manager binary
-FROM golang:1.24 AS builder
+FROM golang:1.24.13 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG GOFLAGS=
@@ -60,9 +60,15 @@ RUN if [ -n "${CC}" ]; then export CC; fi; \
 
 # Use golang image as base to ensure nsenter (util-linux) is available
 # distroless does not contain shell or nsenter
-FROM golang:1.24
+FROM golang:1.24.13
 ARG USERID=65532
 WORKDIR /workspace
 COPY --from=builder /workspace/server .
 USER $USERID
+# controller: health probe on :8081/healthz; task-executor (same Dockerfile,
+# PACKAGE=cmd/task-executor): GET /health on :5758.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS -o /dev/null http://127.0.0.1:8081/healthz \
+        || curl -fsS -o /dev/null http://127.0.0.1:5758/health \
+        || exit 1
 ENTRYPOINT ["/workspace/server"]

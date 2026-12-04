@@ -55,45 +55,59 @@ RUN if [ -n "${CC}" ]; then export CC; fi; \
               -X 'github.com/alibaba/opensandbox/internal/version.GitCommit=${GIT_COMMIT}'" \
     -o /out/egress .
 
-FROM debian:bookworm-slim
+FROM debian:12.15-slim
 
-# iptables is needed for DNS REDIRECT; ca-certificates for TLS to upstream resolvers
+# iptables is needed for DNS REDIRECT; ca-certificates for TLS to upstream resolvers.
+# Packages are pinned to their Debian 12 (bookworm) upstream version; the trailing
+# wildcard still lets the build pick up Debian security revisions of that version.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        iptables \
-        iproute2 \
-        nftables \
-        ca-certificates \
-        sudo \
-        curl \
-        wget \
-        net-tools \
-        dnsutils \
-        netcat-openbsd \
-        iputils-ping \
-        traceroute \
-        telnet \
-        tcpdump \
-        nmap \
-        htop \
-        procps \
-        strace \
-        lsof \
-        python3 \
-        python3-pip \
+        iptables=1.8.9-* \
+        iproute2=6.1.0-* \
+        nftables=1.0.6-* \
+        ca-certificates=20250419* \
+        sudo=1.9.13p3-* \
+        curl=7.88.1-* \
+        wget=1.21.3-* \
+        net-tools=2.10-* \
+        dnsutils=1:9.18.* \
+        netcat-openbsd=1.219-* \
+        iputils-ping=3:20221126-* \
+        traceroute=1:2.1.2-* \
+        telnet=0.17+2.4-* \
+        tcpdump=4.99.3-* \
+        nmap=7.93+dfsg1-* \
+        htop=3.2.2-* \
+        procps=2:4.0.2-* \
+        strace=6.1-* \
+        lsof=4.95.0-* \
+        python3=3.11.2-* \
+        python3-pip=23.0.1+dfsg-* \
     && rm -rf /var/lib/apt/lists/*
 
 # Python mitmproxy (transparent mode): mitmdump runs as user mitmproxy; iptables skips this uid.
 RUN useradd -r -u 10042 -d /var/lib/mitmproxy -s /usr/sbin/nologin mitmproxy \
     && mkdir -p /var/lib/mitmproxy \
     && chown mitmproxy:mitmproxy /var/lib/mitmproxy \
-    && pip3 install --no-cache-dir --break-system-packages 'mitmproxy>=10,<11' \
+    && pip3 install --no-cache-dir --break-system-packages 'mitmproxy==10.4.2' \
     && (command -v mitmdump && mitmdump --version) \
     && mkdir -p /var/egress/mitmscripts
 
 COPY --from=builder /out/egress /egress
 
 COPY components/egress/mitmscripts /var/egress/mitmscripts
+
+# Policy server liveness (OPENSANDBOX_EGRESS_HTTP_ADDR, default :18080).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:18080/healthz"]
+
+# The egress sidecar intentionally runs as root (explicit, not by default): it
+# programs iptables/nftables NAT rules in the sandbox network namespace (needs
+# CAP_NET_ADMIN, see pkg/iptables) and drops privileges for mitmdump by launching
+# it as uid 10042 (pkg/mitmproxy/launch.go, needs CAP_SETUID/CAP_SETGID). Sandboxes
+# run with no_new_privileges, so file capabilities on a non-root user are not an
+# option. The server grants this container only NET_ADMIN on top of the defaults.
+USER root
 
 # Default entrypoint; expects OPENSANDBOX_NETWORK_POLICY env at runtime.
 ENTRYPOINT ["/egress"]

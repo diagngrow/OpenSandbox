@@ -19,7 +19,7 @@ FROM ubuntu:24.04
 ARG TARGETARCH
 
 # Use bash for RUN commands to support source and arrays
-SHELL ["/bin/bash", "-c"]
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -35,15 +35,18 @@ ENV DEBIAN_FRONTEND=noninteractive \
     GO_V1_24=1.24.11 \
     GO_V1_23=1.23.12
 
-# 1. Install common tools
+# 1. Install common tools (pinned to their Ubuntu 24.04 upstream versions; the
+#    trailing wildcard keeps Ubuntu security revisions of that version installable)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl wget git vim nano unzip zip tar build-essential \
-    software-properties-common gnupg lsb-release \
+    ca-certificates='20261130ubuntu0.24.04*' curl='8.5.0-*' wget='1.21.4-*' git='1:2.43.0-*' \
+    vim='2:9.1.0016-*' nano='7.2-*' unzip='6.0-*' zip='3.0-*' tar='1.35+dfsg-*' \
+    build-essential='12.10ubuntu1' software-properties-common='0.99.49.*' \
+    gnupg='2.4.4-*' lsb-release='12.0-*' \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Install Java (8, 11, 17, 21)
+# 2. Install Java (8, 11, 17, 21), pinned to each JDK feature release
 RUN add-apt-repository universe && apt-get update && apt-get install -y --no-install-recommends \
-    openjdk-8-jdk openjdk-11-jdk openjdk-17-jdk openjdk-21-jdk \
+    openjdk-8-jdk='8u*' openjdk-11-jdk='11.0.*' openjdk-17-jdk='17.0.*' openjdk-21-jdk='21.0.*' \
     && rm -rf /var/lib/apt/lists/*
 
 # 3. Install Maven
@@ -53,7 +56,7 @@ RUN mkdir -p ${MAVEN_HOME} && \
     ln -s ${MAVEN_HOME}/bin/mvn /usr/local/bin/mvn
 
 # 4. Install Python (3.10 - 3.14) using uv
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
+RUN curl -LsSf https://astral.sh/uv/0.13.12/install.sh | sh && \
     mv /root/.local/bin/uv /usr/local/bin/uv && \
     mv /root/.local/bin/uvx /usr/local/bin/uvx && \
     mkdir -p /opt/python/versions && \
@@ -109,5 +112,17 @@ ENV GOROOT=${GO_ROOT}/${GO_V1_25} \
 RUN mkdir -p /opt/opensandbox
 COPY scripts/code-interpreter-env.sh /opt/opensandbox/code-interpreter-env.sh
 RUN chmod +x /opt/opensandbox/code-interpreter-env.sh
+
+# Sandbox base image: intentionally root (explicit). Derived sandbox images run
+# OpenSandbox execd, which executes commands as caller-selected uid/gid
+# (components/execd/pkg/runtime/command.go buildCredential -> CAP_SETUID/SETGID),
+# installs the egress CA into the system trust store (components/execd/bootstrap.sh)
+# and lets users install packages; sandboxes run with no_new_privileges, so sudo
+# is not an alternative. Isolation is provided by the sandbox runtime (dropped
+# capabilities, no_new_privileges, pids limit, optional gVisor/Kata), not by USER.
+USER root
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["test", "-x", "/opt/opensandbox/code-interpreter-env.sh"]
 
 CMD ["/bin/bash"]

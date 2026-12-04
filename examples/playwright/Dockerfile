@@ -12,20 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-FROM debian:12-slim
+FROM debian:12.15-slim
 
 #----------------------
-# Install all prerequisite packages in one layer
+# Install all prerequisite packages in one layer (pinned to Debian 12 versions)
 RUN apt-get update && apt-get install -y \
-    python3 \
-    python3-pip \
-    python3-venv \
-    wget \
-    ca-certificates \
-    curl \
-    git \
-    nodejs \
-    npm \
+    python3='3.11.2-*' \
+    python3-pip='23.0.1+dfsg-*' \
+    python3-venv='3.11.2-*' \
+    wget='1.21.3-*' \
+    ca-certificates='20250419*' \
+    curl='7.88.1-*' \
+    git='1:2.39.5-*' \
+    nodejs='18.20.4+dfsg-*' \
+    npm='9.2.0~ds1-*' \
     --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
@@ -41,9 +41,9 @@ RUN groupadd -r playwright && useradd -r -g playwright playwright \
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN python3 -m venv /venv \
-    && /venv/bin/pip install --no-cache-dir --upgrade pip \
-    && /venv/bin/pip install --no-cache-dir playwright \
-    && npm install -g @playwright/mcp \
+    && /venv/bin/pip install --no-cache-dir pip==26.3 \
+    && /venv/bin/pip install --no-cache-dir playwright==1.65.3 \
+    && npm install -g @playwright/mcp@0.0.86 \
     && /venv/bin/playwright install --with-deps chromium
 
 ENV PATH="/venv/bin:${PATH}"
@@ -54,6 +54,12 @@ ENV PATH="/venv/bin:${PATH}"
 WORKDIR /home/playwright
 
 USER playwright
+
+# OpenSandbox injects execd (port 44772) into every sandbox; /ping answers 200,
+# or 401 when an access token is configured: both mean the sandbox is up.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:44772/ping) \
+        && { [ "$code" = 200 ] || [ "$code" = 401 ]; }
 
 # Default to bash
 CMD ["bash"]

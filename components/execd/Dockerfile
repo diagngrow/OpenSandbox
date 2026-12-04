@@ -64,11 +64,33 @@ RUN CGO_ENABLED=0 GOOS=windows go build ${GOFLAGS} -trimpath -buildvcs=false \
               -X 'github.com/alibaba/opensandbox/internal/version.GitCommit=${GIT_COMMIT}'" \
     -o /build/execd.exe ./main.go
 
-FROM alpine:latest
+FROM alpine:3.25
+
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+# Dedicated unprivileged user (UID/GID >= 10000). This image is only a carrier for
+# the execd binaries: the server copies them out (docker get_archive / Kubernetes
+# init container `cp` into an emptyDir), then execd runs inside the sandbox image
+# with the sandbox's own user, so the carrier itself never needs root.
+# NOTE: when the Kubernetes runtime disables IPv6 for egress, the init container
+# writes /proc/sys and must explicitly request runAsUser: 0 (see
+# server/opensandbox_server/services/k8s/egress_helper.py).
+RUN addgroup -S -g "${APP_GID}" execd \
+    && adduser -S -D -H -u "${APP_UID}" -G execd -s /sbin/nologin execd
+
+WORKDIR /
 
 COPY --from=builder /build/execd .
 COPY --from=builder /build/execd.exe ./execd.exe
 COPY components/execd/bootstrap.sh ./bootstrap.sh
 COPY components/execd/install.bat ./install.bat
+
+USER execd:execd
+
+# /ping answers 200, or 401 when an access token is configured: both mean "up".
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:44772/ping \
+        || wget -S -O /dev/null http://127.0.0.1:44772/ping 2>&1 | grep -q " 401 "
 
 ENTRYPOINT ["./execd"]

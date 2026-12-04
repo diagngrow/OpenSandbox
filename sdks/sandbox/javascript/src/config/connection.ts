@@ -140,9 +140,8 @@ function createNodeFetch(): {
       }
     })();
 
-    if (dispatcherPromise) {
-      await dispatcherPromise;
-    }
+    // Always set by the ??= above; awaiting it resolves the dispatcher once.
+    await dispatcherPromise;
 
     if (dispatcher) {
       const mergedInit = { ...(init ?? {}), dispatcher } as RequestInit & {

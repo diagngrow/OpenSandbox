@@ -93,6 +93,9 @@ class RenewIntentConsumer:
         self._work_queue: asyncio.Queue[RenewWorkItem] = asyncio.Queue()
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
+        # Strong references to fire-and-forget proxy enqueue tasks so they are not
+        # garbage-collected before completion (asyncio keeps only weak references).
+        self._proxy_tasks: set[asyncio.Task[None]] = set()
         self._mem_states: OrderedDict[str, _MemSandboxState] = OrderedDict()
         self._max_tracked = PROXY_RENEW_MAX_TRACKED_SANDBOXES
 
@@ -155,10 +158,12 @@ class RenewIntentConsumer:
         """Enqueue renew work from ``/sandboxes/.../proxy/...`` (non-blocking)."""
         if not self._app_config.renew_intent.enabled:
             return
-        asyncio.create_task(
+        task = asyncio.create_task(
             self._enqueue_proxy(sandbox_id),
             name=f"renew_intent_proxy_enqueue_{sandbox_id}",
         )
+        self._proxy_tasks.add(task)
+        task.add_done_callback(self._proxy_tasks.discard)
 
     async def _enqueue_proxy(self, sandbox_id: str) -> None:
         await self._work_queue.put(
@@ -316,6 +321,11 @@ class RenewIntentConsumer:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
+        proxy_tasks = list(self._proxy_tasks)
+        for t in proxy_tasks:
+            t.cancel()
+        await asyncio.gather(*proxy_tasks, return_exceptions=True)
+        self._proxy_tasks.clear()
         if self._redis is not None:
             try:
                 await self._redis.aclose()

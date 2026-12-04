@@ -133,29 +133,30 @@ def split_frontmatter(markdown: str) -> tuple[str | None, str]:
     return frontmatter, body
 
 
+def _heading_level(line: str) -> int:
+    """Return 2 for ``## `` headings, 3 for ``### `` headings, 0 otherwise."""
+    if line.startswith("## "):
+        return 2
+    if line.startswith("### "):
+        return 3
+    return 0
+
+
 def extract_section(body: str, heading: str) -> str | None:
     """Extract a markdown section by exact heading text."""
-    lines = body.splitlines()
-    capture = False
-    capture_level = 0
+    capture_level = 0  # 0 means "not capturing"
     captured: list[str] = []
 
-    for line in lines:
-        if line.startswith("## ") or line.startswith("### "):
-            if capture:
-                if capture_level == 2 and line.startswith("## "):
-                    break
-                if capture_level == 3 and (line.startswith("## ") or line.startswith("### ")):
-                    break
-            if line == f"## {heading}":
-                capture = True
-                capture_level = 2
+    for line in body.splitlines():
+        level = _heading_level(line)
+        if level:
+            # A heading of the same or higher rank ends the captured section.
+            if capture_level and level <= capture_level:
+                break
+            if line == f"{'#' * level} {heading}":
+                capture_level = level
                 continue
-            if line == f"### {heading}":
-                capture = True
-                capture_level = 3
-                continue
-        if capture:
+        if capture_level:
             captured.append(line)
 
     if not captured:

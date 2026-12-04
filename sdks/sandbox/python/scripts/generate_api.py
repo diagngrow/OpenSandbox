@@ -28,7 +28,28 @@ import subprocess
 import sys
 from pathlib import Path
 
+API_ROOT_DIR = Path("src/opensandbox/api")
+EXECD_API_DIR = API_ROOT_DIR / "execd"
+EGRESS_API_DIR = API_ROOT_DIR / "egress"
+LIFECYCLE_API_DIR = API_ROOT_DIR / "lifecycle"
+OPENAPI_CLIENT_BIN = "openapi-python-client"
+
 APACHE_2_LICENSE_HEADER = """#\n# Copyright 2026 Alibaba Group Holding Ltd.\n#\n# Licensed under the Apache License, Version 2.0 (the "License");\n# you may not use this file except in compliance with the License.\n# You may obtain a copy of the License at\n#\n#     http://www.apache.org/licenses/LICENSE-2.0\n#\n# Unless required by applicable law or agreed to in writing, software\n# distributed under the License is distributed on an "AS IS" BASIS,\n# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n# See the License for the specific language governing permissions and\n# limitations under the License.\n#\n\n"""
+
+
+def _openapi_generate_cmd(spec_path: Path, output_path: Path, config_path: Path) -> list[str]:
+    """Build the openapi-python-client generate command line."""
+    return [
+        OPENAPI_CLIENT_BIN,
+        "generate",
+        "--path",
+        str(spec_path),
+        "--output-path",
+        str(output_path),
+        "--config",
+        str(config_path),
+        "--overwrite",
+    ]
 
 
 def run_command(cmd: list[str], description: str) -> subprocess.CompletedProcess:
@@ -56,7 +77,7 @@ def generate_execd_api_client() -> None:
     print("\n🔧 Generating execd API client...")
 
     spec_path = Path("../../../specs/execd-api.yaml").resolve()
-    output_path = Path("src/opensandbox/api/execd")
+    output_path = EXECD_API_DIR
     config_path = Path("scripts/openapi_execd_config.yaml")
     temp_output = Path("temp_execd_client")
 
@@ -74,17 +95,7 @@ def generate_execd_api_client() -> None:
         shutil.rmtree(temp_output)
 
     # Generate using openapi-python-client
-    cmd = [
-        "openapi-python-client",
-        "generate",
-        "--path",
-        str(spec_path),
-        "--output-path",
-        str(temp_output),
-        "--config",
-        str(config_path),
-        "--overwrite",
-    ]
+    cmd = _openapi_generate_cmd(spec_path, temp_output, config_path)
 
     try:
         run_command(cmd, "Generating execd API client")
@@ -116,7 +127,7 @@ def generate_egress_api_client() -> None:
     print("\n🔧 Generating egress API client...")
 
     spec_path = Path("../../../specs/egress-api.yaml").resolve()
-    output_path = Path("src/opensandbox/api/egress")
+    output_path = EGRESS_API_DIR
     config_path = Path("scripts/openapi_egress_config.yaml")
     temp_output = Path("temp_egress_client")
 
@@ -131,17 +142,7 @@ def generate_egress_api_client() -> None:
     if temp_output.exists():
         shutil.rmtree(temp_output)
 
-    cmd = [
-        "openapi-python-client",
-        "generate",
-        "--path",
-        str(spec_path),
-        "--output-path",
-        str(temp_output),
-        "--config",
-        str(config_path),
-        "--overwrite",
-    ]
+    cmd = _openapi_generate_cmd(spec_path, temp_output, config_path)
 
     try:
         run_command(cmd, "Generating egress API client")
@@ -170,7 +171,7 @@ def generate_sandbox_lifecycle_api() -> None:
     print("\n🔧 Generating sandbox lifecycle API client...")
 
     spec_path = Path("../../../specs/sandbox-lifecycle.yml").resolve()
-    output_path = Path("src/opensandbox/api/lifecycle")
+    output_path = LIFECYCLE_API_DIR
     config_path = Path("scripts/openapi_lifecycle_config.yaml")
     temp_output = Path("temp_lifecycle_client")
 
@@ -187,17 +188,7 @@ def generate_sandbox_lifecycle_api() -> None:
         shutil.rmtree(temp_output)
 
     # Generate using openapi-python-client
-    cmd = [
-        "openapi-python-client",
-        "generate",
-        "--path",
-        str(spec_path),
-        "--output-path",
-        str(temp_output),
-        "--config",
-        str(config_path),
-        "--overwrite",
-    ]
+    cmd = _openapi_generate_cmd(spec_path, temp_output, config_path)
 
     try:
         run_command(cmd, "Generating sandbox lifecycle API client")
@@ -255,7 +246,7 @@ def post_process_generated_code() -> None:
     print("\n🔧 Post-processing generated code...")
 
     # Ensure API directory has __init__.py
-    api_dir = Path("src/opensandbox/api")
+    api_dir = API_ROOT_DIR
     if api_dir.exists():
         init_file = api_dir / "__init__.py"
         if not init_file.exists():
@@ -265,10 +256,10 @@ def post_process_generated_code() -> None:
             print(f"✅ Created {init_file}")
 
     # Ensure all generated python files have a license header.
-    add_license_headers(Path("src/opensandbox/api/execd"))
-    add_license_headers(Path("src/opensandbox/api/egress"))
-    add_license_headers(Path("src/opensandbox/api/lifecycle"))
-    add_license_headers(Path("src/opensandbox/api"))
+    add_license_headers(EXECD_API_DIR)
+    add_license_headers(EGRESS_API_DIR)
+    add_license_headers(LIFECYCLE_API_DIR)
+    add_license_headers(API_ROOT_DIR)
 
 
 def main() -> None:
@@ -281,7 +272,7 @@ def main() -> None:
     # Check if openapi-python-client is available
     try:
         result = subprocess.run(
-            ["openapi-python-client", "--version"], check=True, capture_output=True
+            [OPENAPI_CLIENT_BIN, "--version"], check=True, capture_output=True
         )
         version = result.stdout.decode().strip() or result.stderr.decode().strip()
         print(f"openapi-python-client version: {version}")
@@ -292,7 +283,7 @@ def main() -> None:
         sys.exit(1)
 
     # Create API directories
-    Path("src/opensandbox/api").mkdir(parents=True, exist_ok=True)
+    API_ROOT_DIR.mkdir(parents=True, exist_ok=True)
 
     # Generate API clients
     generate_execd_api_client()

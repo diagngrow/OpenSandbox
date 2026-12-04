@@ -177,6 +177,28 @@ def prepare_output(
 # ---------------------------------------------------------------------------
 
 
+def _report_error(exc: Exception) -> None:
+    """Print a friendly error message for an unexpected exception."""
+    # Import here to avoid circular imports at module level
+    from opensandbox.exceptions import SandboxException
+
+    # Try to get the OutputFormatter from the Click context
+    ctx = click.get_current_context(silent=True)
+    obj = getattr(ctx, "obj", None) if ctx else None
+    output = getattr(obj, "output", None) if obj else None
+
+    if not (output and hasattr(output, "error_panel")):
+        click.secho(f"Error: {exc}", fg="red", err=True)
+        return
+    if isinstance(exc, SandboxException):
+        output.error_panel(str(exc), title="Sandbox Error")
+    else:
+        output.error_panel(
+            f"{str(exc)}\n\n[dim]Type: {type(exc).__qualname__}[/]",
+            title=type(exc).__name__,
+        )
+
+
 def handle_errors(fn):  # type: ignore[no-untyped-def]
     """Decorator that catches SDK / HTTP exceptions and prints a friendly message."""
 
@@ -189,24 +211,7 @@ def handle_errors(fn):  # type: ignore[no-untyped-def]
         except click.ClickException:
             raise
         except Exception as exc:
-            # Import here to avoid circular imports at module level
-            from opensandbox.exceptions import SandboxException
-
-            # Try to get the OutputFormatter from the Click context
-            ctx = click.get_current_context(silent=True)
-            obj = getattr(ctx, "obj", None) if ctx else None
-            output = getattr(obj, "output", None) if obj else None
-
-            if output and hasattr(output, "error_panel"):
-                if isinstance(exc, SandboxException):
-                    output.error_panel(str(exc), title="Sandbox Error")
-                else:
-                    output.error_panel(
-                        f"{str(exc)}\n\n[dim]Type: {type(exc).__qualname__}[/]",
-                        title=type(exc).__name__,
-                    )
-            else:
-                click.secho(f"Error: {exc}", fg="red", err=True)
+            _report_error(exc)
             sys.exit(1)
 
     return wrapper

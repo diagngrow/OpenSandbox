@@ -62,6 +62,23 @@ def _normalize_sse_event(event_dict: dict) -> dict:
     return event_dict
 
 
+def _dispatch_sse_line(dispatcher: ExecutionEventDispatcherSync, line: str) -> None:
+    """Parse one SSE line and dispatch it; malformed or failing events are logged and skipped."""
+    if not line or not line.strip():
+        return
+    data = line
+    if data.startswith("data:"):
+        data = data[5:].strip()
+    try:
+        event_dict = _normalize_sse_event(json.loads(data))
+        event_node = EventNode(**event_dict)
+        dispatcher.dispatch(event_node)
+    except json.JSONDecodeError:
+        logger.debug("Failed to parse SSE line: %s", line)
+    except Exception as e:
+        logger.error("Error processing event: %s", data, exc_info=e)
+
+
 class CodesAdapterSync(CodesSync):
     """
     Synchronous adapter for code execution service.
@@ -294,21 +311,7 @@ class CodesAdapterSync(CodesSync):
                     )
 
                 for line in response.iter_lines():
-                    if not line or not line.strip():
-                        continue
-                    data = line
-                    if data.startswith("data:"):
-                        data = data[5:].strip()
-                    try:
-                        event_dict = _normalize_sse_event(json.loads(data))
-                        event_node = EventNode(**event_dict)
-                        dispatcher.dispatch(event_node)
-                    except json.JSONDecodeError:
-                        logger.debug("Failed to parse SSE line: %s", line)
-                        continue
-                    except Exception as e:
-                        logger.error("Error processing event: %s", data, exc_info=e)
-                        continue
+                    _dispatch_sse_line(dispatcher, line)
 
             return execution
         except Exception as e:

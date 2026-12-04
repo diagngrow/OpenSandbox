@@ -180,21 +180,6 @@ class SandboxModelConverter:
         from opensandbox.api.lifecycle.models.create_sandbox_request_metadata import (
             CreateSandboxRequestMetadata,
         )
-        from opensandbox.api.lifecycle.models.network_policy import (
-            NetworkPolicy as ApiNetworkPolicy,
-        )
-        from opensandbox.api.lifecycle.models.network_policy_default_action import (
-            NetworkPolicyDefaultAction,
-        )
-        from opensandbox.api.lifecycle.models.network_rule import (
-            NetworkRule as ApiNetworkRule,
-        )
-        from opensandbox.api.lifecycle.models.network_rule_action import (
-            NetworkRuleAction,
-        )
-        from opensandbox.api.lifecycle.models.platform_spec import (
-            PlatformSpec as ApiPlatformSpec,
-        )
         from opensandbox.api.lifecycle.models.resource_limits import ResourceLimits
         from opensandbox.api.lifecycle.types import UNSET
 
@@ -211,48 +196,13 @@ class SandboxModelConverter:
         # Convert resource limits dict to API model
         api_resource_limits = ResourceLimits.from_dict(resource)
 
-        api_network_policy = UNSET
-        if network_policy is not None:
-            if not isinstance(network_policy, NetworkPolicy):
-                raise TypeError(
-                    "network_policy must be a NetworkPolicy or None, "
-                    f"got {type(network_policy).__name__}"
-                )
-            api_default_action = UNSET
-            if network_policy.default_action:
-                api_default_action = NetworkPolicyDefaultAction(
-                    network_policy.default_action
-                )
-
-            api_egress = UNSET
-            if network_policy.egress is not None:
-                api_egress = [
-                    ApiNetworkRule(
-                        action=NetworkRuleAction(rule.action),
-                        target=rule.target,
-                    )
-                    for rule in network_policy.egress
-                ]
-
-            api_network_policy = ApiNetworkPolicy(
-                default_action=api_default_action,
-                egress=api_egress,
-            )
+        api_network_policy = SandboxModelConverter._to_api_network_policy(network_policy)
 
         api_extensions = (
             CreateSandboxRequestExtensions.from_dict(extensions) if extensions else UNSET
         )
 
-        api_platform = UNSET
-        if platform is not None:
-            # Use from_dict to support both string-backed and enum-backed
-            # generated PlatformSpec models across generator versions.
-            api_platform = ApiPlatformSpec.from_dict(
-                {
-                    "os": platform.os,
-                    "arch": platform.arch,
-                }
-            )
+        api_platform = SandboxModelConverter._to_api_platform(platform)
 
         # Convert volumes to API model
         api_volumes = UNSET
@@ -285,6 +235,58 @@ class SandboxModelConverter:
         else:
             request.timeout = int(timeout.total_seconds())
         return request
+
+    @staticmethod
+    def _to_api_network_policy(network_policy: NetworkPolicy | None):
+        """Convert domain NetworkPolicy to API NetworkPolicy (UNSET when None)."""
+        from opensandbox.api.lifecycle.models.network_policy import (
+            NetworkPolicy as ApiNetworkPolicy,
+        )
+        from opensandbox.api.lifecycle.models.network_policy_default_action import (
+            NetworkPolicyDefaultAction,
+        )
+        from opensandbox.api.lifecycle.types import UNSET
+
+        if network_policy is None:
+            return UNSET
+        if not isinstance(network_policy, NetworkPolicy):
+            raise TypeError(
+                "network_policy must be a NetworkPolicy or None, "
+                f"got {type(network_policy).__name__}"
+            )
+        api_default_action = UNSET
+        if network_policy.default_action:
+            api_default_action = NetworkPolicyDefaultAction(
+                network_policy.default_action
+            )
+
+        api_egress = UNSET
+        if network_policy.egress is not None:
+            api_egress = SandboxModelConverter.to_api_network_rules(network_policy.egress)
+
+        return ApiNetworkPolicy(
+            default_action=api_default_action,
+            egress=api_egress,
+        )
+
+    @staticmethod
+    def _to_api_platform(platform: PlatformSpec | None):
+        """Convert domain PlatformSpec to API PlatformSpec (UNSET when None)."""
+        from opensandbox.api.lifecycle.models.platform_spec import (
+            PlatformSpec as ApiPlatformSpec,
+        )
+        from opensandbox.api.lifecycle.types import UNSET
+
+        if platform is None:
+            return UNSET
+        # Use from_dict to support both string-backed and enum-backed
+        # generated PlatformSpec models across generator versions.
+        return ApiPlatformSpec.from_dict(
+            {
+                "os": platform.os,
+                "arch": platform.arch,
+            }
+        )
 
     @staticmethod
     def to_api_create_snapshot_request(
@@ -413,55 +415,74 @@ class SandboxModelConverter:
         )
 
     @staticmethod
+    def _to_domain_image_spec(api_sandbox: Sandbox) -> SandboxImageSpec | None:
+        """Extract the domain image spec (with optional auth) from an API Sandbox."""
+        from opensandbox.api.lifecycle.types import Unset
+        from opensandbox.models.sandboxes import SandboxImageAuth
+
+        if not hasattr(api_sandbox, "image") or isinstance(api_sandbox.image, Unset):
+            return None
+        auth = None
+        if hasattr(api_sandbox.image, "auth") and not isinstance(
+            api_sandbox.image.auth, Unset
+        ):
+            auth_obj = api_sandbox.image.auth
+            username_val = getattr(auth_obj, "username", None)
+            password_val = getattr(auth_obj, "password", None)
+            if isinstance(username_val, str) and isinstance(password_val, str):
+                auth = SandboxImageAuth(username=username_val, password=password_val)
+        return SandboxImageSpec(
+            image=api_sandbox.image.uri,
+            auth=auth,
+        )
+
+    @staticmethod
+    def _to_domain_metadata(api_sandbox: Sandbox) -> dict[str, str]:
+        """Extract metadata as a plain dict from an API Sandbox."""
+        from opensandbox.api.lifecycle.types import Unset
+
+        metadata: dict[str, str] = {}
+        if not hasattr(api_sandbox, "metadata") or isinstance(api_sandbox.metadata, Unset):
+            return metadata
+        metadata_obj = api_sandbox.metadata
+        if hasattr(metadata_obj, "additional_properties") and not isinstance(
+            getattr(metadata_obj, "additional_properties", None), Unset
+        ):
+            props = metadata_obj.additional_properties
+            if isinstance(props, dict):
+                metadata = dict(props)
+        elif isinstance(metadata_obj, dict):
+            metadata = metadata_obj
+        return metadata
+
+    @staticmethod
+    def _to_domain_platform(api_obj: Sandbox | CreateSandboxResponse) -> PlatformSpec | None:
+        """Extract the domain PlatformSpec from an API object exposing ``platform``."""
+        from opensandbox.api.lifecycle.types import Unset
+
+        if not hasattr(api_obj, "platform") or isinstance(api_obj.platform, Unset):
+            return None
+        return PlatformSpec.model_validate(
+            {
+                "os": str(getattr(api_obj.platform.os, "value", api_obj.platform.os)),
+                "arch": str(getattr(api_obj.platform.arch, "value", api_obj.platform.arch)),
+            }
+        )
+
+    @staticmethod
     def to_sandbox_info(api_sandbox: Sandbox) -> SandboxInfo:
         """Convert API Sandbox to domain SandboxInfo."""
         from opensandbox.api.lifecycle.types import Unset
-        from opensandbox.models.sandboxes import (
-            SandboxImageAuth,
-            SandboxImageSpec,
-            SandboxInfo,
-        )
+        from opensandbox.models.sandboxes import SandboxInfo
 
-        domain_image_spec = None
-        if hasattr(api_sandbox, "image") and not isinstance(api_sandbox.image, Unset):
-            auth = None
-            if hasattr(api_sandbox.image, "auth") and not isinstance(
-                api_sandbox.image.auth, Unset
-            ):
-                auth_obj = api_sandbox.image.auth
-                username_val = getattr(auth_obj, "username", None)
-                password_val = getattr(auth_obj, "password", None)
-                if isinstance(username_val, str) and isinstance(password_val, str):
-                    auth = SandboxImageAuth(username=username_val, password=password_val)
-            domain_image_spec = SandboxImageSpec(
-                image=api_sandbox.image.uri,
-                auth=auth,
-            )
-
-        metadata: dict[str, str] = {}
-        if hasattr(api_sandbox, "metadata") and not isinstance(api_sandbox.metadata, Unset):
-            metadata_obj = api_sandbox.metadata
-            if hasattr(metadata_obj, "additional_properties") and not isinstance(
-                getattr(metadata_obj, "additional_properties", None), Unset
-            ):
-                props = metadata_obj.additional_properties
-                if isinstance(props, dict):
-                    metadata = dict(props)
-            elif isinstance(metadata_obj, dict):
-                metadata = metadata_obj
+        domain_image_spec = SandboxModelConverter._to_domain_image_spec(api_sandbox)
+        metadata = SandboxModelConverter._to_domain_metadata(api_sandbox)
 
         expires_at = api_sandbox.expires_at
         if isinstance(expires_at, Unset):
             expires_at = None
 
-        platform: PlatformSpec | None = None
-        if hasattr(api_sandbox, "platform") and not isinstance(api_sandbox.platform, Unset):
-            platform = PlatformSpec.model_validate(
-                {
-                    "os": str(getattr(api_sandbox.platform.os, "value", api_sandbox.platform.os)),
-                    "arch": str(getattr(api_sandbox.platform.arch, "value", api_sandbox.platform.arch)),
-                }
-            )
+        platform = SandboxModelConverter._to_domain_platform(api_sandbox)
 
         return SandboxInfo(
             id=api_sandbox.id,

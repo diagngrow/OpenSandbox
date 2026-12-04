@@ -21,6 +21,8 @@ from langgraph.graph import END, StateGraph
 from opensandbox import Sandbox
 from opensandbox.config import ConnectionConfig
 
+SANDBOX_NOT_INITIALIZED = "Sandbox not initialized"
+
 
 class WorkflowState(TypedDict):
     sandbox: Sandbox | None
@@ -109,7 +111,7 @@ async def prepare_workspace(state: WorkflowState) -> WorkflowState:
     print("[prepare] Writing job files")
     sandbox = state["sandbox"]
     if sandbox is None:
-        raise RuntimeError("Sandbox not initialized")
+        raise RuntimeError(SANDBOX_NOT_INITIALIZED)
 
     await sandbox.files.write_file(
         "/tmp/math.py",
@@ -132,7 +134,7 @@ async def run_job(state: WorkflowState) -> WorkflowState:
     print(f"[run] Executing job (attempt {attempt}/{max_attempts})")
     sandbox = state["sandbox"]
     if sandbox is None:
-        raise RuntimeError("Sandbox not initialized")
+        raise RuntimeError(SANDBOX_NOT_INITIALIZED)
 
     execution = await sandbox.commands.run(command)
     run_output = _format_execution(execution)
@@ -169,7 +171,7 @@ async def inspect_results(state: WorkflowState) -> WorkflowState:
     print("[inspect] Reading notes and summarizing")
     sandbox = state["sandbox"]
     if sandbox is None:
-        raise RuntimeError("Sandbox not initialized")
+        raise RuntimeError(SANDBOX_NOT_INITIALIZED)
 
     notes = await sandbox.files.read_file("/tmp/notes.txt")
     llm = _build_llm()

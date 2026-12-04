@@ -75,6 +75,60 @@ def _normalize_sandbox_states(states: tuple[str, ...]) -> list[str] | None:
     return normalized
 
 
+def _resolve_create_timeout(
+    obj: ClientContext, timeout_raw: str | None
+) -> tuple[timedelta | None, bool]:
+    """Resolve the create timeout from the CLI flag or the config default.
+
+    Returns ``(timeout, timeout_is_set)``.
+    """
+    if timeout_raw is not None:
+        return parse_nullable_duration(timeout_raw), True
+    default_timeout = obj.resolved_config.get("default_timeout")
+    if default_timeout:
+        return parse_nullable_duration(default_timeout), True
+    return None, False
+
+
+def _collection_create_kwargs(
+    envs: tuple[tuple[str, str], ...],
+    metadata_kv: tuple[tuple[str, str], ...],
+    extensions_kv: tuple[tuple[str, str], ...],
+    resources_kv: tuple[tuple[str, str], ...],
+    entrypoint: tuple[str, ...],
+) -> dict[str, Any]:
+    """Build the optional create kwargs coming from repeatable CLI options."""
+    kwargs: dict[str, Any] = {}
+    if envs:
+        kwargs["env"] = dict(envs)
+    if metadata_kv:
+        kwargs["metadata"] = dict(metadata_kv)
+    if extensions_kv:
+        kwargs["extensions"] = dict(extensions_kv)
+    if resources_kv:
+        kwargs["resource"] = dict(resources_kv)
+    if entrypoint:
+        kwargs["entrypoint"] = list(entrypoint)
+    return kwargs
+
+
+def _load_network_policy(network_policy_file: str) -> NetworkPolicy:
+    """Load a network policy from a JSON file."""
+    with open(network_policy_file) as f:
+        return NetworkPolicy(**json.load(f))
+
+
+def _load_volumes(volumes_file: str) -> list[Volume]:
+    """Load a list of volumes from a JSON file."""
+    with open(volumes_file) as f:
+        raw_volumes = json.load(f)
+    if not isinstance(raw_volumes, list):
+        raise click.ClickException(
+            f"Volumes file must contain a JSON array, got {type(raw_volumes).__name__}."
+        )
+    return [Volume(**item) for item in raw_volumes]
+
+
 # ---- create ---------------------------------------------------------------
 
 @sandbox_group.command("create")
@@ -146,19 +200,7 @@ def sandbox_create(
             "Pass both --image-auth-username and --image-auth-password together."
         )
 
-    timeout: timedelta | None
-    timeout_is_set = False
-    if timeout_raw is not None:
-        timeout = parse_nullable_duration(timeout_raw)
-        timeout_is_set = True
-    else:
-        timeout = None
-
-    if timeout_raw is None:
-        default_timeout = obj.resolved_config.get("default_timeout")
-        if default_timeout:
-            timeout = parse_nullable_duration(default_timeout)
-            timeout_is_set = True
+    timeout, timeout_is_set = _resolve_create_timeout(obj, timeout_raw)
 
     image_spec: SandboxImageSpec | str = image
     if image_auth_username and image_auth_password:
@@ -178,27 +220,13 @@ def sandbox_create(
         kwargs["timeout"] = timeout
     if ready_timeout is not None:
         kwargs["ready_timeout"] = ready_timeout
-    if envs:
-        kwargs["env"] = dict(envs)
-    if metadata_kv:
-        kwargs["metadata"] = dict(metadata_kv)
-    if extensions_kv:
-        kwargs["extensions"] = dict(extensions_kv)
-    if resources_kv:
-        kwargs["resource"] = dict(resources_kv)
-    if entrypoint:
-        kwargs["entrypoint"] = list(entrypoint)
+    kwargs.update(
+        _collection_create_kwargs(envs, metadata_kv, extensions_kv, resources_kv, entrypoint)
+    )
     if network_policy_file:
-        with open(network_policy_file) as f:
-            kwargs["network_policy"] = NetworkPolicy(**json.load(f))
+        kwargs["network_policy"] = _load_network_policy(network_policy_file)
     if volumes_file:
-        with open(volumes_file) as f:
-            raw_volumes = json.load(f)
-        if not isinstance(raw_volumes, list):
-            raise click.ClickException(
-                f"Volumes file must contain a JSON array, got {type(raw_volumes).__name__}."
-            )
-        kwargs["volumes"] = [Volume(**item) for item in raw_volumes]
+        kwargs["volumes"] = _load_volumes(volumes_file)
 
     with obj.output.spinner("Creating sandbox..."):
         sandbox = SandboxSync.create(image_spec, **kwargs)

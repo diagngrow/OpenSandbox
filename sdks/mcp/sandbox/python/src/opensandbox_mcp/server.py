@@ -85,6 +85,89 @@ class FileReadResponse(BaseModel):
     content: str = Field(description="File content.")
 
 
+async def _report_progress(
+    ctx: Context[ServerSession, None] | None,
+    progress: float,
+    message: str,
+) -> None:
+    """Report progress on the MCP context when one is provided."""
+    if ctx:
+        await ctx.report_progress(progress=progress, total=1.0, message=message)
+
+
+def _build_image_spec(
+    image: str,
+    auth_username: str | None,
+    auth_password: str | None,
+) -> SandboxImageSpec:
+    """Build an image spec, validating that registry credentials come in pairs."""
+    image_auth = None
+    if auth_username or auth_password:
+        if not auth_username or not auth_password:
+            raise ValueError("auth_username and auth_password must be provided together")
+        image_auth = SandboxImageAuth(
+            username=auth_username,
+            password=auth_password,
+        )
+    return SandboxImageSpec(image=image, auth=image_auth)
+
+
+async def _get_or_connect(
+    state: ServerState,
+    sandbox_id: str,
+    *,
+    connect_if_missing: bool,
+) -> Sandbox:
+    """Return a tracked sandbox, optionally connecting and tracking it if missing."""
+    sandbox = await state.get(sandbox_id)
+    if sandbox is not None:
+        return sandbox
+    if not connect_if_missing:
+        raise ValueError(
+            "Sandbox not found in local registry. Call sandbox_connect or "
+            "set connect_if_missing=True with connection parameters."
+        )
+    sandbox = await Sandbox.connect(
+        sandbox_id, connection_config=state.connection_config
+    )
+    await state.add(sandbox)
+    return sandbox
+
+
+async def _kill_sandbox(state: ServerState, sandbox_id: str) -> None:
+    """Kill a sandbox, via the local handle if tracked, otherwise via the manager."""
+    sandbox = await state.remove(sandbox_id)
+    if sandbox is None:
+        manager = await SandboxManager.create(
+            connection_config=state.connection_config
+        )
+        try:
+            await manager.kill_sandbox(sandbox_id)
+        finally:
+            await manager.close()
+    else:
+        try:
+            await sandbox.kill()
+        finally:
+            await sandbox.close()
+
+
+async def _renew_sandbox(
+    state: ServerState, sandbox_id: str, timeout: timedelta
+) -> SandboxRenewResponse:
+    """Renew a sandbox, via the local handle if tracked, otherwise via the manager."""
+    sandbox = await state.get(sandbox_id)
+    if sandbox is not None:
+        return await sandbox.renew(timeout)
+    manager = await SandboxManager.create(
+        connection_config=state.connection_config
+    )
+    try:
+        return await manager.renew_sandbox(sandbox_id, timeout)
+    finally:
+        await manager.close()
+
+
 def register_tools(
     mcp: FastMCP,
     *,
@@ -110,19 +193,9 @@ def register_tools(
         *,
         connect_if_missing: bool,
     ) -> Sandbox:
-        sandbox = await state.get(sandbox_id)
-        if sandbox is not None:
-            return sandbox
-        if not connect_if_missing:
-            raise ValueError(
-                "Sandbox not found in local registry. Call sandbox_connect or "
-                "set connect_if_missing=True with connection parameters."
-            )
-        sandbox = await Sandbox.connect(
-            sandbox_id, connection_config=state.connection_config
+        return await _get_or_connect(
+            state, sandbox_id, connect_if_missing=connect_if_missing
         )
-        await state.add(sandbox)
-        return sandbox
 
     @tool()
     async def sandbox_create(
@@ -183,21 +256,9 @@ def register_tools(
                 resource={"cpu": "1", "memory": "2Gi"},
             )
         """
-        if ctx:
-            await ctx.report_progress(progress=0.1, total=1.0, message="Validating input")
-        image_auth = None
-        if auth_username or auth_password:
-            if not auth_username or not auth_password:
-                raise ValueError("auth_username and auth_password must be provided together")
-            image_auth = SandboxImageAuth(
-                username=auth_username,
-                password=auth_password,
-            )
-        image_spec = SandboxImageSpec(image=image, auth=image_auth)
-        if ctx:
-            await ctx.report_progress(
-                progress=0.3, total=1.0, message="Creating sandbox"
-            )
+        await _report_progress(ctx, 0.1, "Validating input")
+        image_spec = _build_image_spec(image, auth_username, auth_password)
+        await _report_progress(ctx, 0.3, "Creating sandbox")
         sandbox = await Sandbox.create(
             image_spec,
             timeout=timedelta(seconds=timeout_seconds),
@@ -215,13 +276,9 @@ def register_tools(
             connection_config=state.connection_config,
         )
         await state.add(sandbox)
-        if ctx:
-            await ctx.report_progress(
-                progress=0.8, total=1.0, message="Fetching sandbox info"
-            )
+        await _report_progress(ctx, 0.8, "Fetching sandbox info")
         info = await sandbox.get_info()
-        if ctx:
-            await ctx.report_progress(progress=1.0, total=1.0, message="Done")
+        await _report_progress(ctx, 1.0, "Done")
         return SandboxInfoResponse(sandbox_id=sandbox.id, info=info)
 
     @tool()
@@ -276,20 +333,7 @@ def register_tools(
         Returns:
             {"status": "killed"} when successful.
         """
-        sandbox = await state.remove(sandbox_id)
-        if sandbox is None:
-            manager = await SandboxManager.create(
-                connection_config=state.connection_config
-            )
-            try:
-                await manager.kill_sandbox(sandbox_id)
-            finally:
-                await manager.close()
-        else:
-            try:
-                await sandbox.kill()
-            finally:
-                await sandbox.close()
+        await _kill_sandbox(state, sandbox_id)
         return StatusResponse(status="killed")
 
     @tool()
@@ -331,8 +375,7 @@ def register_tools(
         Returns:
             Paginated sandbox list.
         """
-        if ctx:
-            await ctx.report_progress(progress=0.1, total=1.0, message="Listing sandboxes")
+        await _report_progress(ctx, 0.1, "Listing sandboxes")
         filter = filter or SandboxFilter()
         manager = await SandboxManager.create(
             connection_config=state.connection_config
@@ -341,8 +384,7 @@ def register_tools(
             result = await manager.list_sandbox_infos(filter)
         finally:
             await manager.close()
-        if ctx:
-            await ctx.report_progress(progress=1.0, total=1.0, message="Done")
+        await _report_progress(ctx, 1.0, "Done")
         return result
 
     @tool()
@@ -360,20 +402,9 @@ def register_tools(
         Returns:
             Renew response dict including new expiration time.
         """
-        sandbox = await state.get(sandbox_id)
-        if sandbox is None:
-            manager = await SandboxManager.create(
-                connection_config=state.connection_config
-            )
-            try:
-                response = await manager.renew_sandbox(
-                    sandbox_id, timedelta(seconds=timeout_seconds)
-                )
-            finally:
-                await manager.close()
-        else:
-            response = await sandbox.renew(timedelta(seconds=timeout_seconds))
-        return response
+        return await _renew_sandbox(
+            state, sandbox_id, timedelta(seconds=timeout_seconds)
+        )
 
     @tool()
     async def sandbox_get_metrics(

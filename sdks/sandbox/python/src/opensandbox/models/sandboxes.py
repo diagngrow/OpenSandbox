@@ -25,6 +25,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+_PAGE_SIZE_FIELD = "page_size"
+_PAGE_SIZE_DESCRIPTION = "Number of items per page"
+
 
 class SandboxImageAuth(BaseModel):
     """
@@ -503,7 +506,7 @@ class PaginationInfo(BaseModel):
     """
 
     page: int = Field(description="Current page number (1-indexed)")
-    page_size: int = Field(description="Number of items per page", alias="page_size")
+    page_size: int = Field(description=_PAGE_SIZE_DESCRIPTION, alias=_PAGE_SIZE_FIELD)
     total_items: int = Field(
         description="Total number of items across all pages", alias="total_items"
     )
@@ -553,11 +556,11 @@ class SandboxFilter(BaseModel):
         default=None, description="Filter by metadata key-value pairs"
     )
     page_size: int | None = Field(
-        default=None, description="Number of items per page", alias="page_size"
+        default=None, description=_PAGE_SIZE_DESCRIPTION, alias=_PAGE_SIZE_FIELD
     )
     page: int | None = Field(default=None, description="Page number (1-indexed)")
 
-    @field_validator("page_size")
+    @field_validator(_PAGE_SIZE_FIELD)
     @classmethod
     def page_size_must_be_positive(cls, v: int | None) -> int | None:
         if v is not None and v <= 0:
@@ -588,11 +591,11 @@ class SnapshotFilter(BaseModel):
         default=None, description="Filter by snapshot states"
     )
     page_size: int | None = Field(
-        default=None, description="Number of items per page", alias="page_size"
+        default=None, description=_PAGE_SIZE_DESCRIPTION, alias=_PAGE_SIZE_FIELD
     )
     page: int | None = Field(default=None, description="Page number (1-indexed)")
 
-    @field_validator("page_size")
+    @field_validator(_PAGE_SIZE_FIELD)
     @classmethod
     def snapshot_page_size_must_be_positive(cls, v: int | None) -> int | None:
         if v is not None and v <= 0:

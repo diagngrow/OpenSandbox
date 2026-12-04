@@ -44,6 +44,8 @@ except ImportError:
     )
     raise SystemExit(1)
 
+OSS_MOUNT_PATH = "/mnt/oss"
+
 
 def _required_env(name: str) -> str:
     value = os.getenv(name, "").strip()
@@ -86,7 +88,7 @@ async def demo_basic_mount(config: ConnectionConfig, image: str, run_id: str) ->
             Volume(
                 name="oss-root",
                 ossfs=build_ossfs(),
-                mountPath="/mnt/oss",
+                mountPath=OSS_MOUNT_PATH,
                 readOnly=False,
             )
         ],
@@ -116,7 +118,7 @@ async def demo_cross_sandbox_sharing(config: ConnectionConfig, image: str, run_i
             Volume(
                 name="oss-root-writer",
                 ossfs=build_ossfs(),
-                mountPath="/mnt/oss",
+                mountPath=OSS_MOUNT_PATH,
             )
         ],
     )
@@ -137,7 +139,7 @@ async def demo_cross_sandbox_sharing(config: ConnectionConfig, image: str, run_i
             Volume(
                 name="oss-root-reader",
                 ossfs=build_ossfs(),
-                mountPath="/mnt/oss",
+                mountPath=OSS_MOUNT_PATH,
                 readOnly=True,
             )
         ],
@@ -162,7 +164,7 @@ async def demo_subpath_mounts(config: ConnectionConfig, image: str, run_id: str)
             Volume(
                 name="oss-root-setup",
                 ossfs=build_ossfs(),
-                mountPath="/mnt/oss",
+                mountPath=OSS_MOUNT_PATH,
             )
         ],
     )

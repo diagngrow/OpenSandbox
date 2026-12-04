@@ -26,6 +26,7 @@ from opensandbox_server.services.docker_windows_profile import (
 WINDOWS_OEM_VOLUME_NAME = "opensandbox-win-oem"
 WINDOWS_KVM_VOLUME_NAME = "opensandbox-win-kvm"
 WINDOWS_TUN_VOLUME_NAME = "opensandbox-win-tun"
+ARCH_LABEL_KEY = "kubernetes.io/arch"
 WINDOWS_PROFILE_DEFAULT_USER_PORTS = ["44772", "8080", "3389/tcp", "3389/udp", "8006/tcp"]
 
 
@@ -149,7 +150,7 @@ def apply_windows_profile_arch_selector(
     if not isinstance(template_selector, dict):
         template_selector = {}
 
-    existing_arch = template_selector.get("kubernetes.io/arch")
+    existing_arch = template_selector.get(ARCH_LABEL_KEY)
     if existing_arch is not None and existing_arch != requested_arch:
         raise ValueError(
             "platform conflict with template nodeSelector: 'kubernetes.io/arch' "
@@ -166,7 +167,7 @@ def apply_windows_profile_arch_selector(
     if not isinstance(node_selector, dict):
         node_selector = {}
         pod_spec["nodeSelector"] = node_selector
-    node_selector["kubernetes.io/arch"] = requested_arch
+    node_selector[ARCH_LABEL_KEY] = requested_arch
 
 
 def _merge_volume_mounts(container: Dict[str, Any], mounts_to_add: List[Dict[str, str]]) -> None:
@@ -222,21 +223,21 @@ def _arch_term_satisfiable(term: Dict[str, Any], requested_arch: str) -> bool:
     if not isinstance(expressions, list):
         return True
 
-    for expr in expressions:
-        if not isinstance(expr, dict):
-            continue
-        if expr.get("key") != "kubernetes.io/arch":
-            continue
-        operator = expr.get("operator")
-        values = expr.get("values", [])
-        if not isinstance(values, list):
-            values = []
+    return all(
+        _arch_expression_allows(expr, requested_arch)
+        for expr in expressions
+        if isinstance(expr, dict) and expr.get("key") == ARCH_LABEL_KEY
+    )
 
-        if operator == "In" and requested_arch not in values:
-            return False
-        if operator == "NotIn" and requested_arch in values:
-            return False
-        if operator == "DoesNotExist":
-            return False
 
-    return True
+def _arch_expression_allows(expr: Dict[str, Any], requested_arch: str) -> bool:
+    operator = expr.get("operator")
+    values = expr.get("values", [])
+    if not isinstance(values, list):
+        values = []
+
+    if operator == "In" and requested_arch not in values:
+        return False
+    if operator == "NotIn" and requested_arch in values:
+        return False
+    return operator != "DoesNotExist"

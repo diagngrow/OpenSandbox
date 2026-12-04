@@ -233,6 +233,18 @@ def _workload_platform_constraint_scope(
     return analyzer(pod_spec)
 
 
+_DEFAULT_PLATFORM_UNSCHEDULABLE_MESSAGE = "Pod scheduling constraints cannot be satisfied."
+
+
+def _status_field(obj: Any, name: str) -> Any:
+    """Read a field from either a raw dict or a K8s model object."""
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _platform_unschedulable_message_or_default(message: Any) -> str:
+    return message if isinstance(message, str) and message else _DEFAULT_PLATFORM_UNSCHEDULABLE_MESSAGE
+
+
 def _extract_platform_unschedulable_message_from_pod(
     pod: Any,
     workload_has_platform_constraints: bool,
@@ -241,7 +253,7 @@ def _extract_platform_unschedulable_message_from_pod(
 ) -> Optional[str]:
     if not workload_has_platform_constraints:
         return None
-    pod_status = pod.get("status") if isinstance(pod, dict) else getattr(pod, "status", None)
+    pod_status = _status_field(pod, "status")
     if pod_status is None:
         return None
 
@@ -251,61 +263,25 @@ def _extract_platform_unschedulable_message_from_pod(
         else getattr(pod_status, "conditions", []) or []
     )
     for condition in conditions:
-        condition_type = (
-            condition.get("type")
-            if isinstance(condition, dict)
-            else getattr(condition, "type", None)
-        )
-        condition_status = (
-            condition.get("status")
-            if isinstance(condition, dict)
-            else getattr(condition, "status", None)
-        )
-        condition_reason = (
-            condition.get("reason")
-            if isinstance(condition, dict)
-            else getattr(condition, "reason", None)
-        )
-        condition_message = (
-            condition.get("message")
-            if isinstance(condition, dict)
-            else getattr(condition, "message", None)
-        )
+        condition_message = _status_field(condition, "message")
         if (
-            condition_type == "PodScheduled"
-            and str(condition_status).lower() == "false"
+            _status_field(condition, "type") == "PodScheduled"
+            and str(_status_field(condition, "status")).lower() == "false"
             and checker(
-                condition_reason,
+                _status_field(condition, "reason"),
                 condition_message,
                 workload_has_platform_constraints,
                 workload_has_non_platform_constraints,
             )
         ):
-            return (
-                condition_message
-                if isinstance(condition_message, str) and condition_message
-                else "Pod scheduling constraints cannot be satisfied."
-            )
+            return _platform_unschedulable_message_or_default(condition_message)
 
-    pod_reason = (
-        pod_status.get("reason")
-        if isinstance(pod_status, dict)
-        else getattr(pod_status, "reason", None)
-    )
-    pod_message = (
-        pod_status.get("message")
-        if isinstance(pod_status, dict)
-        else getattr(pod_status, "message", None)
-    )
+    pod_message = _status_field(pod_status, "message")
     if checker(
-        pod_reason,
+        _status_field(pod_status, "reason"),
         pod_message,
         workload_has_platform_constraints,
         workload_has_non_platform_constraints,
     ):
-        return (
-            pod_message
-            if isinstance(pod_message, str) and pod_message
-            else "Pod scheduling constraints cannot be satisfied."
-        )
+        return _platform_unschedulable_message_or_default(pod_message)
     return None

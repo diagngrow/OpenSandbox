@@ -24,6 +24,67 @@ from opensandbox_server.api.schema import Volume
 logger = logging.getLogger(__name__)
 
 
+def _build_volume_mount(volume_name: str, vol: Volume) -> Dict[str, Any]:
+    mount: Dict[str, Any] = {
+        "name": volume_name,
+        "mountPath": vol.mount_path,
+        "readOnly": vol.read_only,
+    }
+    if vol.sub_path:
+        mount["subPath"] = vol.sub_path
+    return mount
+
+
+def _apply_pvc_volume(
+    vol: Volume,
+    pvc_claim_name: str,
+    pod_volumes: List[Dict[str, Any]],
+    mounts: List[Dict[str, Any]],
+    pvc_to_volume_name: Dict[str, str],
+    existing_volume_names: set,
+) -> None:
+    vol_name = vol.name
+
+    if pvc_claim_name not in pvc_to_volume_name:
+        pod_volumes.append({
+            "name": vol_name,
+            "persistentVolumeClaim": {
+                "claimName": pvc_claim_name,
+            },
+        })
+        pvc_to_volume_name[pvc_claim_name] = vol_name
+        existing_volume_names.add(vol_name)
+
+    mounts.append(_build_volume_mount(pvc_to_volume_name[pvc_claim_name], vol))
+
+    logger.info(
+        f"Added PVC volume '{vol_name}' (claim: {pvc_claim_name}) mounted at '{vol.mount_path}' for sandbox"
+    )
+
+
+def _apply_host_volume(
+    vol: Volume,
+    host_path: str,
+    pod_volumes: List[Dict[str, Any]],
+    mounts: List[Dict[str, Any]],
+) -> None:
+    vol_name = vol.name
+
+    pod_volumes.append({
+        "name": vol_name,
+        "hostPath": {
+            "path": host_path,
+            "type": "DirectoryOrCreate",
+        },
+    })
+
+    mounts.append(_build_volume_mount(vol_name, vol))
+
+    logger.info(
+        f"Added hostPath volume '{vol_name}' (path: {host_path}) mounted at '{vol.mount_path}' for sandbox"
+    )
+
+
 def apply_volumes_to_pod_spec(
     pod_spec: Dict[str, Any],
     volumes: List[Volume],
@@ -51,53 +112,9 @@ def apply_volumes_to_pod_spec(
             )
 
         if vol.pvc is not None:
-            pvc_claim_name = vol.pvc.claim_name
-
-            if pvc_claim_name not in pvc_to_volume_name:
-                pod_volumes.append({
-                    "name": vol_name,
-                    "persistentVolumeClaim": {
-                        "claimName": pvc_claim_name,
-                    },
-                })
-                pvc_to_volume_name[pvc_claim_name] = vol_name
-                existing_volume_names.add(vol_name)
-
-            mount = {
-                "name": pvc_to_volume_name[pvc_claim_name],
-                "mountPath": vol.mount_path,
-                "readOnly": vol.read_only,
-            }
-            if vol.sub_path:
-                mount["subPath"] = vol.sub_path
-            mounts.append(mount)
-
-            logger.info(
-                f"Added PVC volume '{vol_name}' (claim: {pvc_claim_name}) mounted at '{vol.mount_path}' for sandbox"
-            )
+            _apply_pvc_volume(vol, vol.pvc.claim_name, pod_volumes, mounts, pvc_to_volume_name, existing_volume_names)
         elif vol.host is not None:
-            host_path = vol.host.path
-
-            pod_volumes.append({
-                "name": vol_name,
-                "hostPath": {
-                    "path": host_path,
-                    "type": "DirectoryOrCreate",
-                },
-            })
-
-            mount = {
-                "name": vol_name,
-                "mountPath": vol.mount_path,
-                "readOnly": vol.read_only,
-            }
-            if vol.sub_path:
-                mount["subPath"] = vol.sub_path
-            mounts.append(mount)
-
-            logger.info(
-                f"Added hostPath volume '{vol_name}' (path: {host_path}) mounted at '{vol.mount_path}' for sandbox"
-            )
+            _apply_host_volume(vol, vol.host.path, pod_volumes, mounts)
         else:
             raise ValueError(
                 f"Volume '{vol_name}' has no supported backend specified. "

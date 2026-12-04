@@ -82,23 +82,37 @@ def _build_sandbox_from_workload(workload: Any, workload_provider: Any) -> Sandb
     )
 
 
-def _extract_platform_from_workload(workload: Any) -> Optional[PlatformSpec]:
+def _get_field(obj: Any, dict_key: str, attr_name: str, default: Any = None) -> Any:
+    """Read a field from either a raw dict (camelCase key) or a K8s model object (snake_case attr)."""
+    if isinstance(obj, dict):
+        return obj.get(dict_key, default)
+    return getattr(obj, attr_name, default)
+
+
+def _workload_pod_spec(workload: Any) -> Any:
     if isinstance(workload, dict):
         spec = workload.get("spec", {})
-        pod_spec = (
+        return (
             spec.get("template", {}).get("spec")
             or spec.get("podTemplate", {}).get("spec")
             or {}
         )
-    else:
-        spec = getattr(workload, "spec", None)
-        template = getattr(spec, "template", None)
-        pod_template = getattr(spec, "pod_template", None)
-        pod_spec = (
-            getattr(template, "spec", None)
-            or getattr(pod_template, "spec", None)
-            or {}
-        )
+    spec = getattr(workload, "spec", None)
+    template = getattr(spec, "template", None)
+    pod_template = getattr(spec, "pod_template", None)
+    return (
+        getattr(template, "spec", None)
+        or getattr(pod_template, "spec", None)
+        or {}
+    )
+
+
+def _non_empty_str(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
+
+
+def _extract_platform_from_workload(workload: Any) -> Optional[PlatformSpec]:
+    pod_spec = _workload_pod_spec(workload)
 
     node_selector = (
         pod_spec.get("nodeSelector", {})
@@ -108,29 +122,51 @@ def _extract_platform_from_workload(workload: Any) -> Optional[PlatformSpec]:
     if not isinstance(node_selector, dict):
         return None
 
-    os_value = node_selector.get("kubernetes.io/os")
-    arch_value = node_selector.get("kubernetes.io/arch")
-    os_constraint = os_value if isinstance(os_value, str) and os_value else None
-    arch_constraint = arch_value if isinstance(arch_value, str) and arch_value else None
-
-    affinity = (
-        pod_spec.get("affinity")
-        if isinstance(pod_spec, dict)
-        else getattr(pod_spec, "affinity", None)
-    )
-    if os_constraint is None:
-        os_constraint = _extract_platform_value_from_affinity(
-            affinity,
-            "kubernetes.io/os",
-        )
-    if arch_constraint is None:
-        arch_constraint = _extract_platform_value_from_affinity(
-            affinity,
-            "kubernetes.io/arch",
-        )
+    affinity = _get_field(pod_spec, "affinity", "affinity")
+    os_constraint = _non_empty_str(
+        node_selector.get("kubernetes.io/os")
+    ) or _extract_platform_value_from_affinity(affinity, "kubernetes.io/os")
+    arch_constraint = _non_empty_str(
+        node_selector.get("kubernetes.io/arch")
+    ) or _extract_platform_value_from_affinity(affinity, "kubernetes.io/arch")
 
     if os_constraint and arch_constraint:
         return PlatformSpec(os=os_constraint, arch=arch_constraint)
+    return None
+
+
+def _required_node_selector_terms(affinity: Any) -> Any:
+    if affinity is None:
+        return None
+    node_affinity = _get_field(affinity, "nodeAffinity", "node_affinity")
+    if node_affinity is None:
+        return None
+    required = _get_field(
+        node_affinity,
+        "requiredDuringSchedulingIgnoredDuringExecution",
+        "required_during_scheduling_ignored_during_execution",
+    )
+    if required is None:
+        return None
+    return _get_field(required, "nodeSelectorTerms", "node_selector_terms", [])
+
+
+def _single_in_value(expr: Any) -> Optional[str]:
+    operator = _get_field(expr, "operator", "operator")
+    values = _get_field(expr, "values", "values", [])
+    if operator != "In" or not isinstance(values, list) or len(values) != 1:
+        return None
+    return _non_empty_str(values[0])
+
+
+def _term_platform_value(term: Any, key: str) -> Optional[str]:
+    """Value pinned by the first expression on `key` in this term, or None when absent/ambiguous."""
+    expressions = _get_field(term, "matchExpressions", "match_expressions", [])
+    if not isinstance(expressions, list):
+        return None
+    for expr in expressions:
+        if _get_field(expr, "key", "key") == key:
+            return _single_in_value(expr)
     return None
 
 
@@ -138,69 +174,13 @@ def _extract_platform_value_from_affinity(
     affinity: Any,
     key: str,
 ) -> Optional[str]:
-    if affinity is None:
-        return None
-    node_affinity = (
-        affinity.get("nodeAffinity")
-        if isinstance(affinity, dict)
-        else getattr(affinity, "node_affinity", None)
-    )
-    if node_affinity is None:
-        return None
-    required = (
-        node_affinity.get("requiredDuringSchedulingIgnoredDuringExecution")
-        if isinstance(node_affinity, dict)
-        else getattr(
-            node_affinity,
-            "required_during_scheduling_ignored_during_execution",
-            None,
-        )
-    )
-    if required is None:
-        return None
-    terms = (
-        required.get("nodeSelectorTerms", [])
-        if isinstance(required, dict)
-        else getattr(required, "node_selector_terms", []) or []
-    )
+    terms = _required_node_selector_terms(affinity)
     if not isinstance(terms, list) or not terms:
         return None
 
     inferred: Optional[str] = None
     for term in terms:
-        expressions = (
-            term.get("matchExpressions", [])
-            if isinstance(term, dict)
-            else getattr(term, "match_expressions", []) or []
-        )
-        if not isinstance(expressions, list):
-            return None
-        term_value: Optional[str] = None
-        for expr in expressions:
-            expr_key = (
-                expr.get("key")
-                if isinstance(expr, dict)
-                else getattr(expr, "key", None)
-            )
-            if expr_key != key:
-                continue
-            operator = (
-                expr.get("operator")
-                if isinstance(expr, dict)
-                else getattr(expr, "operator", None)
-            )
-            values = (
-                expr.get("values", [])
-                if isinstance(expr, dict)
-                else getattr(expr, "values", []) or []
-            )
-            if operator != "In" or not isinstance(values, list) or len(values) != 1:
-                return None
-            value = values[0]
-            if not isinstance(value, str) or not value:
-                return None
-            term_value = value
-            break
+        term_value = _term_platform_value(term, key)
         if term_value is None:
             return None
         if inferred is None:

@@ -62,6 +62,8 @@ class TargetConfig(TypedDict):
     scopes: dict[str, TargetScopeConfig]
 
 
+_SKILL_DIR_TEMPLATE = "{slug}/SKILL.md"
+
 _TARGETS = cast(dict[str, TargetConfig], {
     "claude": {
         "label": "Claude Code",
@@ -101,13 +103,13 @@ _TARGETS = cast(dict[str, TargetConfig], {
             "project": {
                 "strategy": "copy",
                 "dest_dir": Path(".codex") / "skills",
-                "dest_file_template": "{slug}/SKILL.md",
+                "dest_file_template": _SKILL_DIR_TEMPLATE,
                 "preserve_frontmatter": True,
             },
             "global": {
                 "strategy": "copy",
                 "dest_dir": Path.home() / ".codex" / "skills",
-                "dest_file_template": "{slug}/SKILL.md",
+                "dest_file_template": _SKILL_DIR_TEMPLATE,
                 "preserve_frontmatter": True,
             },
         },
@@ -163,13 +165,13 @@ _TARGETS = cast(dict[str, TargetConfig], {
             "project": {
                 "strategy": "copy",
                 "dest_dir": Path(".agents") / "skills",
-                "dest_file_template": "{slug}/SKILL.md",
+                "dest_file_template": _SKILL_DIR_TEMPLATE,
                 "preserve_frontmatter": True,
             },
             "global": {
                 "strategy": "copy",
                 "dest_dir": Path.home() / ".agents" / "skills",
-                "dest_file_template": "{slug}/SKILL.md",
+                "dest_file_template": _SKILL_DIR_TEMPLATE,
                 "preserve_frontmatter": True,
             },
         },
@@ -550,104 +552,50 @@ def skills_install(
     )
 
 
-@skills_group.command("show")
-@click.argument(
-    "skill_name",
-    type=click.Choice(_ALL_SKILL_NAMES, case_sensitive=False),
+_QUICK_START_HEADINGS = (
+    "Triage Order",
+    "Golden Paths",
+    "Core Workflow",
+    "Command Map",
+    "Common Commands",
+    "Fast Path",
+    "Inspect Current Policy",
+    "Preferred Workflow",
 )
-@output_option("table", "json", "yaml")
-@handle_errors
-def skills_show(skill_name: str, output_format: str | None) -> None:
-    """Show details for a bundled skill."""
-    _prepare_skills_output(output_format)
-    skill = get_builtin_skill(skill_name)
-    markdown = read_skill_markdown(skill)
-    _, body = split_frontmatter(markdown)
-    when_to_use = extract_section(body, "When To Use")
+
+
+def _find_quick_start(body: str) -> str | None:
+    """Return the first non-empty quick-start-like section of a skill body."""
     quick_start = None
-    for heading in (
-        "Triage Order",
-        "Golden Paths",
-        "Core Workflow",
-        "Command Map",
-        "Common Commands",
-        "Fast Path",
-        "Inspect Current Policy",
-        "Preferred Workflow",
-    ):
+    for heading in _QUICK_START_HEADINGS:
         quick_start = extract_section(body, heading)
         if quick_start:
             break
-
-    json_shapes = None
-    if "```json" in body:
-        start = body.find("```json")
-        end = body.find("```", start + 7)
-        if start != -1 and end != -1:
-            json_shapes = body[start + 7 : end].strip()
-
-    payload = {
-        "skill": skill.slug,
-        "title": skill.title,
-        "area": _SKILL_AREAS.get(skill.slug, "General"),
-        "summary": skill.summary,
-        "trigger_hint": skill.trigger_hint,
-        "when_to_use": when_to_use,
-        "quick_start": quick_start,
-        "json_shapes": json_shapes,
-        "content": markdown.strip(),
-    }
-
-    def _render_table() -> None:
-        click.echo(f"Skill: {skill.slug}")
-        click.echo(f"Title: {skill.title}")
-        click.echo(f"Area: {_SKILL_AREAS.get(skill.slug, 'General')}")
-        click.echo(f"Summary: {skill.summary}")
-        click.echo(f"Trigger: {skill.trigger_hint}")
-        click.echo()
-
-        if when_to_use:
-            click.echo("When To Use:")
-            click.echo(when_to_use)
-            click.echo()
-
-        if quick_start:
-            click.echo("Quick Start:")
-            click.echo(quick_start)
-            click.echo()
-
-        for heading in ("Minimal Closed Loops", "Response Pattern", "Guidance"):
-            section = extract_section(body, heading)
-            if section:
-                click.echo(f"{heading}:")
-                click.echo(section)
-                click.echo()
-
-        if json_shapes:
-            click.echo("JSON Shapes:")
-            click.echo(json_shapes)
-            click.echo()
-
-        click.echo("Full Skill:")
-        click.echo(markdown.strip())
-
-    _emit_output(table_renderer=_render_table, data=payload)
+    return quick_start
 
 
-@skills_group.command("list")
-@output_option("table", "json", "yaml")
-@handle_errors
-def skills_list(output_format: str | None) -> None:
-    """List bundled skills, supported targets, and install status."""
-    _prepare_skills_output(output_format)
-    skill_rows = [
-        {
-            **asdict(skill),
-            "area": _SKILL_AREAS.get(skill.slug, "General"),
-            "source_path": str(get_builtin_skill_source(skill)),
-        }
-        for skill in list_builtin_skills()
-    ]
+def _extract_json_shapes(body: str) -> str | None:
+    """Return the content of the first ```json fenced block, if any."""
+    if "```json" not in body:
+        return None
+    start = body.find("```json")
+    end = body.find("```", start + 7)
+    if start == -1 or end == -1:
+        return None
+    return body[start + 7 : end].strip()
+
+
+def _echo_titled_block(title: str, content: str | None) -> None:
+    """Echo ``title:`` followed by ``content`` and a blank line when content is set."""
+    if not content:
+        return
+    click.echo(f"{title}:")
+    click.echo(content)
+    click.echo()
+
+
+def _build_target_rows() -> list[dict[str, object]]:
+    """Build per-target/scope install status rows for ``skills list``."""
     target_rows: list[dict[str, object]] = []
     for target_name, cfg in _TARGETS.items():
         label = str(cfg["label"])
@@ -672,25 +620,99 @@ def skills_list(output_format: str | None) -> None:
                     "skills": installed_skills,
                 }
             )
+    return target_rows
+
+
+def _render_bundled_skills() -> None:
+    click.echo("Bundled skills:\n")
+    for skill in list_builtin_skills():
+        area = _SKILL_AREAS.get(skill.slug, "General")
+        click.echo(f"  {skill.slug:<24}  [{area}] {skill.summary}")
+        click.echo(f"  {'':<24}  Trigger: {skill.trigger_hint}")
+
+
+def _render_target_rows(target_rows: list[dict[str, object]]) -> None:
+    click.echo("\nSupported targets:\n")
+    for target_row in target_rows:
+        click.echo(
+            f"  {target_row['target']:<10}  {target_row['scope']:<8}  "
+            f"{target_row['label']:<18}  {target_row['layout']}"
+        )
+        for skill_row in cast(list[dict[str, str]], target_row["skills"]):
+            click.echo(
+                f"  {'':<10}  {'':<8}  {'':<18}  {skill_row['skill']:<24}  "
+                f"{skill_row['status']:<13}  ({skill_row['path']})"
+            )
+
+
+@skills_group.command("show")
+@click.argument(
+    "skill_name",
+    type=click.Choice(_ALL_SKILL_NAMES, case_sensitive=False),
+)
+@output_option("table", "json", "yaml")
+@handle_errors
+def skills_show(skill_name: str, output_format: str | None) -> None:
+    """Show details for a bundled skill."""
+    _prepare_skills_output(output_format)
+    skill = get_builtin_skill(skill_name)
+    markdown = read_skill_markdown(skill)
+    _, body = split_frontmatter(markdown)
+    when_to_use = extract_section(body, "When To Use")
+    quick_start = _find_quick_start(body)
+    json_shapes = _extract_json_shapes(body)
+
+    payload = {
+        "skill": skill.slug,
+        "title": skill.title,
+        "area": _SKILL_AREAS.get(skill.slug, "General"),
+        "summary": skill.summary,
+        "trigger_hint": skill.trigger_hint,
+        "when_to_use": when_to_use,
+        "quick_start": quick_start,
+        "json_shapes": json_shapes,
+        "content": markdown.strip(),
+    }
 
     def _render_table() -> None:
-        click.echo("Bundled skills:\n")
-        for skill in list_builtin_skills():
-            area = _SKILL_AREAS.get(skill.slug, "General")
-            click.echo(f"  {skill.slug:<24}  [{area}] {skill.summary}")
-            click.echo(f"  {'':<24}  Trigger: {skill.trigger_hint}")
+        click.echo(f"Skill: {skill.slug}")
+        click.echo(f"Title: {skill.title}")
+        click.echo(f"Area: {_SKILL_AREAS.get(skill.slug, 'General')}")
+        click.echo(f"Summary: {skill.summary}")
+        click.echo(f"Trigger: {skill.trigger_hint}")
+        click.echo()
 
-        click.echo("\nSupported targets:\n")
-        for target_row in target_rows:
-            click.echo(
-                f"  {target_row['target']:<10}  {target_row['scope']:<8}  "
-                f"{target_row['label']:<18}  {target_row['layout']}"
-            )
-            for skill_row in cast(list[dict[str, str]], target_row["skills"]):
-                click.echo(
-                    f"  {'':<10}  {'':<8}  {'':<18}  {skill_row['skill']:<24}  "
-                    f"{skill_row['status']:<13}  ({skill_row['path']})"
-                )
+        _echo_titled_block("When To Use", when_to_use)
+        _echo_titled_block("Quick Start", quick_start)
+        for heading in ("Minimal Closed Loops", "Response Pattern", "Guidance"):
+            _echo_titled_block(heading, extract_section(body, heading))
+        _echo_titled_block("JSON Shapes", json_shapes)
+
+        click.echo("Full Skill:")
+        click.echo(markdown.strip())
+
+    _emit_output(table_renderer=_render_table, data=payload)
+
+
+@skills_group.command("list")
+@output_option("table", "json", "yaml")
+@handle_errors
+def skills_list(output_format: str | None) -> None:
+    """List bundled skills, supported targets, and install status."""
+    _prepare_skills_output(output_format)
+    skill_rows = [
+        {
+            **asdict(skill),
+            "area": _SKILL_AREAS.get(skill.slug, "General"),
+            "source_path": str(get_builtin_skill_source(skill)),
+        }
+        for skill in list_builtin_skills()
+    ]
+    target_rows = _build_target_rows()
+
+    def _render_table() -> None:
+        _render_bundled_skills()
+        _render_target_rows(target_rows)
 
     _emit_output(
         table_renderer=_render_table,

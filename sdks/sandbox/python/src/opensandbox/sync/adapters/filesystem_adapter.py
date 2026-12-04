@@ -51,6 +51,45 @@ from opensandbox.sync.services.filesystem import FilesystemSync
 
 logger = logging.getLogger(__name__)
 
+_OCTET_STREAM = "application/octet-stream"
+
+
+def _resolve_upload_content(entry: WriteEntry) -> tuple[bytes | str | IOBase, str]:
+    """Return the multipart ``(content, content_type)`` for a write entry."""
+    if isinstance(entry.data, bytes):
+        return entry.data, _OCTET_STREAM
+    if isinstance(entry.data, str):
+        encoding = entry.encoding or "utf-8"
+        return entry.data, f"text/plain; charset={encoding}"
+    if isinstance(entry.data, IOBase):
+        if isinstance(entry.data, TextIOBase):
+            raise InvalidArgumentException(
+                "File stream must be binary (opened with 'rb'). Text streams are not supported."
+            )
+        return entry.data, _OCTET_STREAM
+    raise InvalidArgumentException(f"Unsupported file data type: {type(entry.data)}")
+
+
+def _to_multipart_parts(entry: WriteEntry) -> list[tuple[str, tuple[str, bytes | str | IOBase, str]]]:
+    """Build the ``metadata`` and ``file`` multipart parts for one write entry."""
+    if not entry.path:
+        raise InvalidArgumentException("File path cannot be null")
+    if entry.data is None:
+        raise InvalidArgumentException("File data cannot be null")
+
+    metadata = {
+        "path": entry.path,
+        "owner": entry.owner,
+        "group": entry.group,
+        "mode": entry.mode,
+    }
+    content, content_type = _resolve_upload_content(entry)
+    return [
+        ("metadata", ("metadata", json.dumps(metadata), "application/json")),
+        ("file", (entry.path, content, content_type)),
+    ]
+
+
 class _DownloadRequest(TypedDict):
     url: str
     params: dict[str, str] | None
@@ -175,39 +214,7 @@ class FilesystemAdapterSync(FilesystemSync):
         try:
             multipart_parts = []
             for entry in entries:
-                if not entry.path:
-                    raise InvalidArgumentException("File path cannot be null")
-                if entry.data is None:
-                    raise InvalidArgumentException("File data cannot be null")
-
-                metadata = {
-                    "path": entry.path,
-                    "owner": entry.owner,
-                    "group": entry.group,
-                    "mode": entry.mode,
-                }
-                multipart_parts.append(("metadata", ("metadata", json.dumps(metadata), "application/json")))
-
-                content: bytes | str | IOBase
-                content_type: str
-                if isinstance(entry.data, bytes):
-                    content = entry.data
-                    content_type = "application/octet-stream"
-                elif isinstance(entry.data, str):
-                    encoding = entry.encoding or "utf-8"
-                    content = entry.data
-                    content_type = f"text/plain; charset={encoding}"
-                elif isinstance(entry.data, IOBase):
-                    if isinstance(entry.data, TextIOBase):
-                        raise InvalidArgumentException(
-                            "File stream must be binary (opened with 'rb'). Text streams are not supported."
-                        )
-                    content = entry.data
-                    content_type = "application/octet-stream"
-                else:
-                    raise InvalidArgumentException(f"Unsupported file data type: {type(entry.data)}")
-
-                multipart_parts.append(("file", (entry.path, content, content_type)))
+                multipart_parts.extend(_to_multipart_parts(entry))
 
             url = self._get_execd_url(self.FILESYSTEM_UPLOAD_PATH)
             response = self._httpx_client.post(url, files=multipart_parts)

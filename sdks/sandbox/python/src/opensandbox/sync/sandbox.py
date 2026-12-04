@@ -57,6 +57,36 @@ from opensandbox.sync.services import (
 logger = logging.getLogger(__name__)
 
 
+def _log_create_start(
+    image: SandboxImageSpec | None,
+    snapshot_id: str | None,
+    timeout: timedelta | None,
+) -> None:
+    startup_source = image.image if image is not None else snapshot_id
+    timeout_log = "manual-cleanup" if timeout is None else f"{timeout.total_seconds()}s"
+    logger.info(
+        "Creating sandbox with startup source: %s (timeout: %s)",
+        startup_source,
+        timeout_log,
+    )
+
+
+def _kill_zombie_sandbox(
+    sandbox_service: SandboxesSync | None, sandbox_id: str | None
+) -> None:
+    """Best-effort termination of a sandbox whose initialization failed."""
+    if not (sandbox_id and sandbox_service):
+        return
+    try:
+        logger.warning(
+            "Sandbox creation failed during initialization. Attempting to terminate zombie sandbox: %s",
+            sandbox_id,
+        )
+        sandbox_service.kill_sandbox(sandbox_id)
+    except Exception:
+        pass
+
+
 class SandboxSync:
     """
     Main synchronous entrypoint for the Open Sandbox SDK.
@@ -406,6 +436,22 @@ class SandboxSync:
         logger.error(final_message)
         raise SandboxReadyTimeoutException(final_message)
 
+    def _wait_until_created_ready(
+        self,
+        skip_health_check: bool,
+        ready_timeout: timedelta,
+        health_check_polling_interval: timedelta,
+    ) -> None:
+        """Wait for readiness after creation unless health checks are skipped."""
+        if not skip_health_check:
+            self.check_ready(ready_timeout, health_check_polling_interval)
+            logger.info("Sandbox %s is ready", self.id)
+        else:
+            logger.info(
+                "Sandbox %s created (skip_health_check=true, sandbox may not be ready yet)",
+                self.id,
+            )
+
     @classmethod
     def create(
         cls,
@@ -470,13 +516,7 @@ class SandboxSync:
         if isinstance(image, str):
             image = SandboxImageSpec(image=image)
 
-        startup_source = image.image if image is not None else snapshot_id
-        timeout_log = "manual-cleanup" if timeout is None else f"{timeout.total_seconds()}s"
-        logger.info(
-            "Creating sandbox with startup source: %s (timeout: %s)",
-            startup_source,
-            timeout_log,
-        )
+        _log_create_start(image, snapshot_id, timeout)
         factory = AdapterFactorySync(config)
         sandbox_id: str | None = None
         sandbox_service: SandboxesSync | None = None
@@ -517,26 +557,13 @@ class SandboxSync:
                 custom_health_check=health_check,
             )
 
-            if not skip_health_check:
-                sandbox.check_ready(ready_timeout, health_check_polling_interval)
-                logger.info("Sandbox %s is ready", sandbox.id)
-            else:
-                logger.info(
-                    "Sandbox %s created (skip_health_check=true, sandbox may not be ready yet)",
-                    sandbox.id,
-                )
+            sandbox._wait_until_created_ready(
+                skip_health_check, ready_timeout, health_check_polling_interval
+            )
 
             return sandbox
         except Exception as e:
-            if sandbox_id and sandbox_service:
-                try:
-                    logger.warning(
-                        "Sandbox creation failed during initialization. Attempting to terminate zombie sandbox: %s",
-                        sandbox_id,
-                    )
-                    sandbox_service.kill_sandbox(sandbox_id)
-                except Exception:
-                    pass
+            _kill_zombie_sandbox(sandbox_service, sandbox_id)
             config.close_transport_if_owned()
             if isinstance(e, SandboxException):
                 raise

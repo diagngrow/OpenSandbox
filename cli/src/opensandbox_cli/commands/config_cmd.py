@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -107,6 +108,45 @@ def config_show(obj: ClientContext, output_format: str | None) -> None:
 
 # ---- set ------------------------------------------------------------------
 
+
+def _toml_value(raw: str) -> str:
+    """Infer TOML value type: bool > int > float > string."""
+    if raw.lower() in ("true", "false"):
+        return raw.lower()
+    try:
+        int(raw)
+        return raw
+    except ValueError:
+        pass
+    try:
+        float(raw)
+        return raw
+    except ValueError:
+        pass
+    return f'"{raw}"'
+
+
+def _set_toml_field(content: str, section: str, field: str, toml_val: str) -> str:
+    """Set ``field`` in ``[section]`` of a TOML document using regex edits."""
+    section_pattern = rf"(\[{re.escape(section)}\].*?)(?=\n\[|\Z)"
+    section_match = re.search(section_pattern, content, re.DOTALL)
+    if not section_match:
+        # Add new section
+        return content + f'\n[{section}]\n{field} = {toml_val}\n'
+
+    section_text = section_match.group(1)
+    field_pattern = rf'^(#?\s*{re.escape(field)}\s*=\s*).*$'
+    field_match = re.search(field_pattern, section_text, re.MULTILINE)
+    if field_match:
+        new_line = f'{field} = {toml_val}'
+        new_section = section_text[:field_match.start()] + new_line + section_text[field_match.end():]
+        return content[:section_match.start()] + new_section + content[section_match.end():]
+
+    # Add field to section
+    insert_pos = section_match.end()
+    return content[:insert_pos] + f'\n{field} = {toml_val}' + content[insert_pos:]
+
+
 @config_group.command("set")
 @click.argument("key")
 @click.argument("value")
@@ -132,51 +172,12 @@ def config_set(
     # Simple key replacement in TOML
     # Supports dotted keys like connection.domain
     parts = key.split(".", 1)
-    if len(parts) == 2:
-        section, field = parts
-        # Try to find and update existing value
-        import re
-
-        section_pattern = rf"(\[{re.escape(section)}\].*?)(?=\n\[|\Z)"
-        section_match = re.search(section_pattern, content, re.DOTALL)
-
-        # Infer TOML value type: bool > int > float > string
-        def _toml_value(raw: str) -> str:
-            if raw.lower() in ("true", "false"):
-                return raw.lower()
-            try:
-                int(raw)
-                return raw
-            except ValueError:
-                pass
-            try:
-                float(raw)
-                return raw
-            except ValueError:
-                pass
-            return f'"{raw}"'
-
-        toml_val = _toml_value(value)
-
-        if section_match:
-            section_text = section_match.group(1)
-            field_pattern = rf'^(#?\s*{re.escape(field)}\s*=\s*).*$'
-            field_match = re.search(field_pattern, section_text, re.MULTILINE)
-            if field_match:
-                new_line = f'{field} = {toml_val}'
-                new_section = section_text[:field_match.start()] + new_line + section_text[field_match.end():]
-                content = content[:section_match.start()] + new_section + content[section_match.end():]
-            else:
-                # Add field to section
-                insert_pos = section_match.end()
-                content = content[:insert_pos] + f'\n{field} = {toml_val}' + content[insert_pos:]
-        else:
-            # Add new section
-            content += f'\n[{section}]\n{field} = {toml_val}\n'
-    else:
+    if len(parts) != 2:
         raise click.ClickException(
             "Key must be in 'section.field' format (e.g. connection.domain)."
         )
+    section, field = parts
+    content = _set_toml_field(content, section, field, _toml_value(value))
 
     path.write_text(content)
 

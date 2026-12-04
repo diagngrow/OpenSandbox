@@ -41,22 +41,27 @@ from rich.text import Text
 # Status badge styling  (sandbox state → color + icon)
 # ---------------------------------------------------------------------------
 
+_STYLE_SUCCESS = "bold green"
+_STYLE_WARNING = "bold yellow"
+_STYLE_ERROR = "bold red"
+_STYLE_ACCENT = "bold cyan"
+
 _STATUS_STYLES: dict[str, tuple[str, str]] = {
     # state → (rich style, icon)
-    "running": ("bold green", "●"),
-    "ready": ("bold green", "●"),
-    "healthy": ("bold green", "●"),
-    "pending": ("bold yellow", "◐"),
-    "creating": ("bold yellow", "◐"),
-    "starting": ("bold yellow", "◐"),
+    "running": (_STYLE_SUCCESS, "●"),
+    "ready": (_STYLE_SUCCESS, "●"),
+    "healthy": (_STYLE_SUCCESS, "●"),
+    "pending": (_STYLE_WARNING, "◐"),
+    "creating": (_STYLE_WARNING, "◐"),
+    "starting": (_STYLE_WARNING, "◐"),
     "paused": ("bold blue", "⏸"),
     "stopped": ("dim", "○"),
     "terminated": ("dim", "○"),
     "killed": ("dim", "○"),
-    "error": ("bold red", "✗"),
-    "failed": ("bold red", "✗"),
-    "unhealthy": ("bold red", "✗"),
-    "created": ("bold cyan", "✦"),
+    "error": (_STYLE_ERROR, "✗"),
+    "failed": (_STYLE_ERROR, "✗"),
+    "unhealthy": (_STYLE_ERROR, "✗"),
+    "created": (_STYLE_ACCENT, "✦"),
 }
 
 # Columns that contain status-like values
@@ -82,7 +87,7 @@ def _style_value(col: str, value: str) -> Text:
         return Text(value, style="dim")
 
     if col in _ID_COLUMNS:
-        return Text(value, style="bold cyan")
+        return Text(value, style=_STYLE_ACCENT)
 
     return Text(value)
 
@@ -304,13 +309,13 @@ class OutputFormatter:
             title=title,
             show_header=True,
             header_style="bold magenta",
-            title_style="bold cyan",
+            title_style=_STYLE_ACCENT,
             box=box.ROUNDED,
             border_style="bright_black",
             padding=(0, 1),
             show_lines=True,
         )
-        table.add_column("Key", style="bold cyan", no_wrap=True)
+        table.add_column("Key", style=_STYLE_ACCENT, no_wrap=True)
         table.add_column("Value")
         for k, v in data.items():
             val_text = _style_value(k, str(v)) if v is not None else Text("-", style="dim")
@@ -328,7 +333,7 @@ class OutputFormatter:
             title=title,
             show_header=True,
             header_style="bold magenta",
-            title_style="bold cyan",
+            title_style=_STYLE_ACCENT,
             box=box.ROUNDED,
             border_style="bright_black",
             padding=(0, 1),
@@ -337,7 +342,7 @@ class OutputFormatter:
         for col in columns:
             style = ""
             if col in _ID_COLUMNS:
-                style = "bold cyan"
+                style = _STYLE_ACCENT
             elif col in _DIM_COLUMNS:
                 style = "dim"
             table.add_column(col.upper(), style=style, no_wrap=(col in _ID_COLUMNS))

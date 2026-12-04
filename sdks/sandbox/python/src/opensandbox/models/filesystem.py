@@ -24,6 +24,8 @@ from io import IOBase
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+_BLANK_PATH_ERROR = "Path cannot be blank"
+
 
 class EntryInfo(BaseModel):
     """
@@ -72,7 +74,7 @@ class WriteEntry(BaseModel):
     @classmethod
     def path_must_not_be_empty(cls, v: str) -> str:
         if not v.strip():
-            raise ValueError("Path cannot be blank")
+            raise ValueError(_BLANK_PATH_ERROR)
         return v
 
     @field_validator("mode")
@@ -140,7 +142,7 @@ class SetPermissionEntry(BaseModel):
     @classmethod
     def path_must_not_be_empty(cls, v: str) -> str:
         if not v.strip():
-            raise ValueError("Path cannot be blank")
+            raise ValueError(_BLANK_PATH_ERROR)
         return v
 
     @field_validator("mode")
@@ -171,7 +173,7 @@ class ContentReplaceEntry(BaseModel):
     @classmethod
     def path_must_not_be_empty(cls, v: str) -> str:
         if not v.strip():
-            raise ValueError("Path cannot be blank")
+            raise ValueError(_BLANK_PATH_ERROR)
         return v
 
     model_config = ConfigDict(populate_by_name=True)
@@ -194,7 +196,7 @@ class SearchEntry(BaseModel):
     @classmethod
     def path_must_not_be_empty(cls, v: str) -> str:
         if not v.strip():
-            raise ValueError("Path cannot be blank")
+            raise ValueError(_BLANK_PATH_ERROR)
         return v
 
     @field_validator("pattern")

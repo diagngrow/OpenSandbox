@@ -92,27 +92,12 @@ def inject_windows_user_ports(environment: list[str], exposed_ports: Optional[li
     if not exposed_ports:
         return environment
 
-    resolved_ports: list[str] = []
-    for port_spec in exposed_ports:
-        token = str(port_spec).split("/", 1)[0].strip()
-        if token.isdigit() and token not in resolved_ports:
-            resolved_ports.append(token)
+    resolved_ports = _resolve_numeric_ports(exposed_ports)
     if not resolved_ports:
         return environment
 
     env_items = list(environment)
-    user_ports_index: Optional[int] = None
-    existing_ports: list[str] = []
-
-    for idx, item in enumerate(env_items):
-        if "=" not in item:
-            continue
-        key, value = item.split("=", 1)
-        if key != WINDOWS_USER_PORTS_ENV:
-            continue
-        user_ports_index = idx
-        existing_ports = [p.strip() for p in value.split(",") if p.strip()]
-        break
+    user_ports_index, existing_ports = _find_user_ports_entry(env_items)
 
     merged = list(existing_ports)
     for port in resolved_ports:
@@ -125,6 +110,26 @@ def inject_windows_user_ports(environment: list[str], exposed_ports: Optional[li
     else:
         env_items[user_ports_index] = f"{WINDOWS_USER_PORTS_ENV}={merged_value}"
     return env_items
+
+
+def _resolve_numeric_ports(exposed_ports: list[str]) -> list[str]:
+    resolved_ports: list[str] = []
+    for port_spec in exposed_ports:
+        token = str(port_spec).split("/", 1)[0].strip()
+        if token.isdigit() and token not in resolved_ports:
+            resolved_ports.append(token)
+    return resolved_ports
+
+
+def _find_user_ports_entry(env_items: list[str]) -> tuple[Optional[int], list[str]]:
+    for idx, item in enumerate(env_items):
+        if "=" not in item:
+            continue
+        key, value = item.split("=", 1)
+        if key != WINDOWS_USER_PORTS_ENV:
+            continue
+        return idx, [p.strip() for p in value.split(",") if p.strip()]
+    return None, []
 
 
 def _normalize_windows_size_env(limit_value: Optional[str]) -> Optional[str]:

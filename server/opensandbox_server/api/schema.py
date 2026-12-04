@@ -25,6 +25,7 @@ from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, RootModel, model_validator
 
 # Upper bounds for client-supplied arrays (mirrors `maxItems` in specs/sandbox-lifecycle.yml).
+DNS_LABEL_PATTERN = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
 MAX_ENTRYPOINT_ITEMS = 1024
 MAX_VOLUMES = 256
 MAX_EGRESS_RULES = 4096
@@ -171,7 +172,7 @@ class PVC(BaseModel):
             "Name of the volume on the target platform. "
             "In Kubernetes this is the PVC name; in Docker this is the named volume name."
         ),
-        pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+        pattern=DNS_LABEL_PATTERN,
         max_length=253,
     )
 
@@ -300,7 +301,7 @@ class Volume(BaseModel):
     name: str = Field(
         ...,
         description="Unique identifier for the volume within the sandbox.",
-        pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+        pattern=DNS_LABEL_PATTERN,
         max_length=63,
     )
     host: Optional[Host] = Field(
@@ -848,7 +849,7 @@ class CreatePoolRequest(BaseModel):
     name: str = Field(
         ...,
         description="Unique name for the pool (must be a valid Kubernetes resource name).",
-        pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+        pattern=DNS_LABEL_PATTERN,
         max_length=253,
     )
     template: Dict = Field(

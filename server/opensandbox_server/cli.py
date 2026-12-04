@@ -139,6 +139,103 @@ def copy_example_config(
     return dest_path
 
 
+def _placeholder_for_field(field) -> str:
+    """Return a placeholder TOML value that is intentionally empty."""
+    ann = field.annotation
+    if ann is not None:
+        origin = getattr(ann, "__origin__", None)
+        if ann is list or origin is list:
+            return "[]"
+    return '""'  # string placeholder for scalars/bool/int; user must replace
+
+
+def _nested_model_type(annotation: Any) -> type[BaseModel] | None:
+    """Return the BaseModel subclass wrapped by *annotation*, if any."""
+    if not _is_basemodel_type(annotation):
+        return None
+    inner = _strip_optional(annotation)
+    if not isinstance(inner, type) or not issubclass(inner, BaseModel):
+        return None
+    return inner
+
+
+def _append_field_lines(lines: list[str], key: str, value: str, description: str | None) -> None:
+    if description:
+        lines.append(f"# {description}")
+    lines.append(f"{key} = {value}")
+    lines.append("")
+
+
+def _render_scalar_fields(model, placeholders: dict[str, str], lines: list[str]) -> None:
+    for field_name, field in model.model_fields.items():
+        if _is_basemodel_type(field.annotation):
+            continue
+        key = field.alias or field_name
+        value = placeholders.get(key, _placeholder_for_field(field))
+        _append_field_lines(lines, key, value, field.description)
+
+
+def _render_dotted_fields(
+    model, placeholders: dict[str, str], dotted_nested: FrozenSet[str], lines: list[str]
+) -> None:
+    for field_name, field in model.model_fields.items():
+        if field_name not in dotted_nested:
+            continue
+        inner = _nested_model_type(field.annotation)
+        if inner is None:
+            continue
+        for sub_name, sub_field in inner.model_fields.items():
+            sub_key = f"{field_name}.{sub_name}"
+            value = placeholders.get(sub_key, _placeholder_for_field(sub_field))
+            _append_field_lines(lines, sub_key, value, sub_field.description)
+
+
+def _render_nested_blocks(section: str, model, dotted_nested: FrozenSet[str]) -> list[str]:
+    nested_blocks: list[str] = []
+    for field_name, field in model.model_fields.items():
+        if field_name in dotted_nested:
+            continue
+        inner = _nested_model_type(field.annotation)
+        if inner is None:
+            continue
+        nested_path = f"{section}.{field_name}"
+        nested_blocks.append(
+            _render_section(nested_path, inner, placeholders=None, extra_comments=None)
+        )
+    return nested_blocks
+
+
+def _render_section(
+    section: str,
+    model,
+    *,
+    placeholders: dict[str, str] | None = None,
+    extra_comments: list[str] | None = None,
+    dotted_nested: FrozenSet[str] | None = None,
+) -> str:
+    lines: list[str] = []
+    if extra_comments:
+        lines.extend([f"# {c}" for c in extra_comments])
+    lines.append(f"[{section}]")
+
+    placeholders = placeholders or {}
+    dotted_nested = dotted_nested or frozenset()
+
+    _render_scalar_fields(model, placeholders, lines)
+    _render_dotted_fields(model, placeholders, dotted_nested, lines)
+    nested_blocks = _render_nested_blocks(section, model, dotted_nested)
+
+    if nested_blocks:
+        if lines and lines[-1] == "":
+            lines.pop()
+        lines.append("")
+        lines.extend(nested_blocks)
+
+    if lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines)
+
+
 def render_full_config(destination: str | Path | None = None, *, force: bool = False) -> Path:
     """
     Render the most complete config skeleton from config models with comments.
@@ -147,79 +244,6 @@ def render_full_config(destination: str | Path | None = None, *, force: bool = F
     must explicitly set values. Field comments come from pydantic Field
     descriptions to stay in sync with the schema.
     """
-
-    def _placeholder_for_field(field) -> str:
-        """Return a placeholder TOML value that is intentionally empty."""
-        ann = field.annotation
-        if ann is not None:
-            origin = getattr(ann, "__origin__", None)
-            if ann is list or origin is list:
-                return "[]"
-        return '""'  # string placeholder for scalars/bool/int; user must replace
-
-    def _render_section(
-        section: str,
-        model,
-        *,
-        placeholders: dict[str, str] | None = None,
-        extra_comments: list[str] | None = None,
-        dotted_nested: FrozenSet[str] | None = None,
-    ) -> str:
-        lines: list[str] = []
-        if extra_comments:
-            lines.extend([f"# {c}" for c in extra_comments])
-        lines.append(f"[{section}]")
-
-        placeholders = placeholders or {}
-        dotted_nested = dotted_nested or frozenset()
-
-        for field_name, field in model.model_fields.items():
-            if _is_basemodel_type(field.annotation):
-                continue
-            key = field.alias or field_name
-            value = placeholders.get(key, _placeholder_for_field(field))
-            if field.description:
-                lines.append(f"# {field.description}")
-            lines.append(f"{key} = {value}")
-            lines.append("")
-
-        for field_name, field in model.model_fields.items():
-            if field_name not in dotted_nested or not _is_basemodel_type(field.annotation):
-                continue
-            inner = _strip_optional(field.annotation)
-            if not isinstance(inner, type) or not issubclass(inner, BaseModel):
-                continue
-            for sub_name, sub_field in inner.model_fields.items():
-                sub_key = f"{field_name}.{sub_name}"
-                value = placeholders.get(sub_key, _placeholder_for_field(sub_field))
-                if sub_field.description:
-                    lines.append(f"# {sub_field.description}")
-                lines.append(f"{sub_key} = {value}")
-                lines.append("")
-
-        nested_blocks: list[str] = []
-        for field_name, field in model.model_fields.items():
-            if not _is_basemodel_type(field.annotation):
-                continue
-            if field_name in dotted_nested:
-                continue
-            inner = _strip_optional(field.annotation)
-            if not isinstance(inner, type) or not issubclass(inner, BaseModel):
-                continue
-            nested_path = f"{section}.{field_name}"
-            nested_blocks.append(
-                _render_section(nested_path, inner, placeholders=None, extra_comments=None)
-            )
-
-        if nested_blocks:
-            if lines and lines[-1] == "":
-                lines.pop()
-            lines.append("")
-            lines.extend(nested_blocks)
-
-        if lines and lines[-1] == "":
-            lines.pop()
-        return "\n".join(lines)
 
     dest_path = Path(destination or DEFAULT_CONFIG_PATH).expanduser()
     dest_path.parent.mkdir(parents=True, exist_ok=True)

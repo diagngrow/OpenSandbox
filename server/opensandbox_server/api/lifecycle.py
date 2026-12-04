@@ -49,6 +49,9 @@ from opensandbox_server.api.schema import (
 from opensandbox_server.services.factory import create_sandbox_service
 from opensandbox_server.services.snapshot_service import create_snapshot_service
 
+REQUEST_ID_HEADER = "X-Request-ID"
+REQUEST_ID_DESCRIPTION = "Unique request identifier for tracing"
+
 # Initialize router
 router = APIRouter(tags=["Sandboxes"])
 
@@ -76,7 +79,7 @@ snapshot_service = create_snapshot_service(sandbox_service)
 )
 async def create_sandbox(
     request: CreateSandboxRequest,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> CreateSandboxResponse:
     """
     Create a sandbox from a container image.
@@ -116,7 +119,7 @@ async def list_sandboxes(
     metadata: Optional[str] = Query(None, description="Arbitrary metadata key-value pairs for filtering (URL encoded)."),
     page: int = Query(1, ge=1, description="Page number for pagination"),
     page_size: int = Query(20, ge=1, le=200, alias="pageSize", description="Number of items per page"),
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> ListSandboxesResponse:
     """
     List sandboxes with optional filtering and pagination.
@@ -178,7 +181,7 @@ async def list_sandboxes(
 )
 async def get_sandbox(
     sandbox_id: str,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> Sandbox:
     """
     Fetch a sandbox by id.
@@ -214,7 +217,7 @@ async def get_sandbox(
 )
 async def delete_sandbox(
     sandbox_id: str,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> Response:
     """
     Delete a sandbox.
@@ -254,7 +257,7 @@ async def delete_sandbox(
 )
 async def pause_sandbox(
     sandbox_id: str,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> Response:
     """
     Pause execution while retaining state.
@@ -291,7 +294,7 @@ async def pause_sandbox(
 )
 async def resume_sandbox(
     sandbox_id: str,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> Response:
     """
     Resume a paused sandbox.
@@ -331,7 +334,7 @@ async def resume_sandbox(
 async def renew_sandbox_expiration(
     sandbox_id: str,
     request: RenewSandboxExpirationRequest,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> RenewSandboxExpirationResponse:
     """
     Renew sandbox expiration.
@@ -379,7 +382,7 @@ async def create_snapshot(
     sandbox_id: str,
     response: Response,
     request: Optional[CreateSnapshotRequest] = None,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> Snapshot:
     """
     Create a persistent point-in-time snapshot from a sandbox.
@@ -411,7 +414,7 @@ async def list_snapshots(
     state: Optional[List[str]] = Query(None, max_length=MAX_STATE_FILTERS, description="Filter by snapshot lifecycle state. Pass multiple times for OR logic."),
     page: int = Query(1, ge=1, description="Page number for pagination"),
     page_size: int = Query(20, ge=1, le=200, alias="pageSize", description="Number of items per page"),
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> ListSnapshotsResponse:
     """
     List snapshots with optional filtering and pagination.
@@ -439,7 +442,7 @@ async def list_snapshots(
 )
 async def get_snapshot(
     snapshot_id: str,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> Snapshot:
     """
     Fetch a snapshot by id.
@@ -463,7 +466,7 @@ async def get_snapshot(
 )
 async def delete_snapshot(
     snapshot_id: str,
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> Response:
     """
     Delete a snapshot by id.
@@ -494,7 +497,7 @@ async def get_sandbox_endpoint(
     port: int,
     use_server_proxy: bool = Query(False, description="Whether to return a server-proxied URL"),
     expires: Optional[int] = Query(None, description="Request a signed route token with this Unix epoch second expiration. Requires ingress gateway with secure_access configured."),
-    x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),
+    x_request_id: Optional[str] = Header(None, alias=REQUEST_ID_HEADER, description=REQUEST_ID_DESCRIPTION),
 ) -> Endpoint:
     """
     Get sandbox access endpoint.

@@ -41,6 +41,67 @@ def _parse_since_to_timestamp(since: str) -> int:
     return int(time.time()) - seconds
 
 
+_SENSITIVE_ENV_MARKERS = ("SECRET", "TOKEN", "PASSWORD", "KEY")
+
+
+def _append_inspect_resources(lines: list[str], host_config: dict) -> None:
+    lines.append("")
+    lines.append("Resources:")
+    nano_cpus = host_config.get("NanoCpus", 0)
+    if nano_cpus:
+        lines.append(f"  CPU:          {nano_cpus / 1e9:.2f} cores")
+    memory = host_config.get("Memory", 0)
+    if memory:
+        lines.append(f"  Memory:       {memory // (1024 * 1024)} MiB")
+    pids_limit = host_config.get("PidsLimit", 0)
+    if pids_limit:
+        lines.append(f"  PIDs Limit:   {pids_limit}")
+
+
+def _append_inspect_networks(lines: list[str], network_settings: dict) -> None:
+    lines.append("")
+    lines.append("Network:")
+    networks = network_settings.get("Networks", {})
+    for net_name, net_info in networks.items():
+        ip = (net_info or {}).get("IPAddress", "N/A")
+        lines.append(f"  {net_name}: {ip}")
+
+
+def _append_inspect_ports(lines: list[str], ports: dict | None) -> None:
+    if not ports:
+        return
+    lines.append("")
+    lines.append("Ports:")
+    for port_key, bindings in ports.items():
+        if not bindings:
+            lines.append(f"  {port_key} (not bound)")
+            continue
+        for b in bindings:
+            lines.append(f"  {port_key} -> {b.get('HostIp', '')}:{b.get('HostPort', '')}")
+
+
+def _append_inspect_labels(lines: list[str], labels: dict | None) -> None:
+    if not labels:
+        return
+    lines.append("")
+    lines.append("Labels:")
+    for k, v in sorted(labels.items()):
+        lines.append(f"  {k}={v}")
+
+
+def _append_inspect_env(lines: list[str], env_list: list[str] | None) -> None:
+    if not env_list:
+        return
+    lines.append("")
+    lines.append("Environment:")
+    for env_entry in env_list:
+        key = env_entry.split("=", 1)[0] if "=" in env_entry else env_entry
+        if any(s in key.upper() for s in _SENSITIVE_ENV_MARKERS):
+            lines.append(f"  {key}=***")
+        else:
+            lines.append(f"  {env_entry}")
+
+
 class DockerDiagnosticsMixin:
     """Mixin that implements diagnostics methods for the Docker backend."""
 
@@ -76,58 +137,11 @@ class DockerDiagnosticsMixin:
         if state.get("Error"):
             lines.append(f"Error:          {state['Error']}")
 
-        # Resource limits
-        lines.append("")
-        lines.append("Resources:")
-        nano_cpus = host_config.get("NanoCpus", 0)
-        if nano_cpus:
-            lines.append(f"  CPU:          {nano_cpus / 1e9:.2f} cores")
-        memory = host_config.get("Memory", 0)
-        if memory:
-            lines.append(f"  Memory:       {memory // (1024 * 1024)} MiB")
-        pids_limit = host_config.get("PidsLimit", 0)
-        if pids_limit:
-            lines.append(f"  PIDs Limit:   {pids_limit}")
-
-        # Network
-        lines.append("")
-        lines.append("Network:")
-        networks = network_settings.get("Networks", {})
-        for net_name, net_info in networks.items():
-            ip = (net_info or {}).get("IPAddress", "N/A")
-            lines.append(f"  {net_name}: {ip}")
-
-        # Ports
-        ports = network_settings.get("Ports", {})
-        if ports:
-            lines.append("")
-            lines.append("Ports:")
-            for port_key, bindings in (ports or {}).items():
-                if bindings:
-                    for b in bindings:
-                        lines.append(f"  {port_key} -> {b.get('HostIp', '')}:{b.get('HostPort', '')}")
-                else:
-                    lines.append(f"  {port_key} (not bound)")
-
-        # Labels
-        labels = config_section.get("Labels", {})
-        if labels:
-            lines.append("")
-            lines.append("Labels:")
-            for k, v in sorted(labels.items()):
-                lines.append(f"  {k}={v}")
-
-        # Environment (filter sensitive)
-        env_list = config_section.get("Env", [])
-        if env_list:
-            lines.append("")
-            lines.append("Environment:")
-            for env_entry in env_list:
-                key = env_entry.split("=", 1)[0] if "=" in env_entry else env_entry
-                if any(s in key.upper() for s in ("SECRET", "TOKEN", "PASSWORD", "KEY")):
-                    lines.append(f"  {key}=***")
-                else:
-                    lines.append(f"  {env_entry}")
+        _append_inspect_resources(lines, host_config)
+        _append_inspect_networks(lines, network_settings)
+        _append_inspect_ports(lines, network_settings.get("Ports", {}))
+        _append_inspect_labels(lines, config_section.get("Labels", {}))
+        _append_inspect_env(lines, config_section.get("Env", []))
 
         return "\n".join(lines)
 

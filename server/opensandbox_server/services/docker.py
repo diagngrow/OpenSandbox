@@ -145,6 +145,7 @@ HOST_NETWORK_MODE = "host"
 BRIDGE_NETWORK_MODE = "bridge"
 PENDING_FAILURE_TTL_SECONDS = int(os.environ.get("PENDING_FAILURE_TTL", "3600"))
 EGRESS_SIDECAR_LABEL = "opensandbox.io/egress-sidecar-for"
+_EGRESS_SIDECAR_CLEANUP_FAILED_LOG = "Failed to cleanup egress sidecar for sandbox %s: %s"
 
 
 @dataclass
@@ -153,6 +154,97 @@ class PendingSandbox:
     created_at: datetime
     expires_at: Optional[datetime]
     status: SandboxStatus
+
+
+
+_RESTORE_RESTORED = "restored"
+_RESTORE_EXPIRED = "expired"
+_RESTORE_SKIPPED = "skipped"
+_DOCKER_ZERO_TIME = "0001-01-01T00:00:00Z"
+_RESERVED_SANDBOX_LABELS = frozenset(
+    {
+        SANDBOX_ID_LABEL,
+        SANDBOX_EXPIRES_AT_LABEL,
+        SANDBOX_MANUAL_CLEANUP_LABEL,
+        SANDBOX_PLATFORM_OS_LABEL,
+        SANDBOX_PLATFORM_ARCH_LABEL,
+        SANDBOX_SNAPSHOT_ID_LABEL,
+        ACCESS_RENEW_EXTEND_SECONDS_METADATA_KEY,
+    }
+)
+
+
+def _parse_ossfs_mount_keys(labels: dict) -> list[str]:
+    """Return the valid OSSFS mount keys stored in the sandbox labels."""
+    mount_keys_raw = labels.get(SANDBOX_OSSFS_MOUNTS_LABEL, "[]")
+    try:
+        parsed = json.loads(mount_keys_raw)
+    except (TypeError, json.JSONDecodeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [key for key in parsed if isinstance(key, str) and key]
+
+
+def _exited_container_state(exit_code: Any) -> tuple[str, str, str]:
+    if exit_code == 0:
+        return "Terminated", "CONTAINER_EXITED", "Sandbox container exited successfully."
+    return (
+        "Failed",
+        "CONTAINER_EXITED_ERROR",
+        f"Sandbox container exited with code {exit_code}.",
+    )
+
+
+def _derive_container_state(status_section: dict, status_value: str) -> tuple[str, str, str]:
+    """Map Docker container state to a (state, reason, message) triple."""
+    running = status_section.get("Running", False)
+    paused = status_section.get("Paused", False)
+    restarting = status_section.get("Restarting", False)
+
+    if running and not paused:
+        return "Running", "CONTAINER_RUNNING", "Sandbox container is running."
+    if paused:
+        return "Paused", "CONTAINER_PAUSED", "Sandbox container is paused."
+    if restarting:
+        return "Running", "CONTAINER_RESTARTING", "Sandbox container is restarting."
+    if status_value in {"created", "starting"}:
+        return "Pending", "CONTAINER_STARTING", "Sandbox container is starting."
+    if status_value in {"exited", "dead"}:
+        return _exited_container_state(status_section.get("ExitCode"))
+    return (
+        "Unknown",
+        "CONTAINER_STATE_UNKNOWN",
+        f"Sandbox container is in state '{status_value or 'unknown'}'.",
+    )
+
+
+def _paginate_sandboxes(
+    sandboxes: list[Sandbox], pagination: Optional[Any]
+) -> ListSandboxesResponse:
+    if pagination:
+        page = pagination.page
+        page_size = pagination.page_size
+    else:
+        page = 1
+        page_size = 20
+
+    total_items = len(sandboxes)
+    total_pages = math.ceil(total_items / page_size) if total_items else 0
+    start_index = (page - 1) * page_size
+    end_index = start_index + page_size
+    items = sandboxes[start_index:end_index]
+    has_next_page = page < total_pages
+
+    pagination_info = PaginationInfo(
+        page=page,
+        page_size=page_size,
+        total_items=total_items,
+        total_pages=total_pages,
+        has_next_page=has_next_page,
+    )
+
+    return ListSandboxesResponse(items=items, pagination=pagination_info)
 
 
 class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, ExtensionService):
@@ -361,38 +453,10 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
         fallback_mount_keys: Optional[list[str]] = None,
     ) -> None:
         """Timer callback to terminate expired sandboxes."""
-        mount_keys: list[str] = []
         try:
             container = self._get_container_by_sandbox_id(sandbox_id)
         except HTTPException as exc:
-            if exc.status_code == status.HTTP_404_NOT_FOUND:
-                self._remove_expiration_tracking(sandbox_id)
-                self._cleanup_windows_oem_volume(sandbox_id, None)
-                if fallback_mount_keys:
-                    self._release_ossfs_mounts(fallback_mount_keys)
-            else:
-                with self._expiration_lock:
-                    current_expires = self._sandbox_expirations.get(sandbox_id)
-                now = datetime.now(timezone.utc)
-                if current_expires and current_expires > now:
-                    logger.info(
-                        "Sandbox %s expiration was renewed; skipping retry.",
-                        sandbox_id,
-                    )
-                else:
-                    logger.warning(
-                        "Failed to fetch sandbox %s for expiration: %s — "
-                        "scheduling retry in 30s",
-                        sandbox_id,
-                        exc.detail,
-                    )
-                    retry_at = now + timedelta(seconds=30)
-                    self._schedule_expiration(
-                        sandbox_id,
-                        retry_at,
-                        update_expiration=False,
-                        fallback_mount_keys=fallback_mount_keys,
-                    )
+            self._handle_expiration_lookup_failure(sandbox_id, exc, fallback_mount_keys)
             return
 
         with self._expiration_lock:
@@ -406,14 +470,55 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
             return
 
         labels = container.attrs.get("Config", {}).get("Labels") or {}
-        mount_keys_raw = labels.get(SANDBOX_OSSFS_MOUNTS_LABEL, "[]")
-        try:
-            parsed_mount_keys = json.loads(mount_keys_raw)
-            if isinstance(parsed_mount_keys, list):
-                mount_keys = [key for key in parsed_mount_keys if isinstance(key, str) and key]
-        except (TypeError, json.JSONDecodeError):
-            mount_keys = []
+        mount_keys = _parse_ossfs_mount_keys(labels)
+        self._terminate_expired_container(sandbox_id, container)
 
+        self._remove_expiration_tracking(sandbox_id)
+        # Ensure sidecar is also cleaned up on expiration
+        self._cleanup_egress_sidecar(sandbox_id)
+        self._cleanup_windows_oem_volume(sandbox_id, labels)
+        self._release_ossfs_mounts(mount_keys)
+
+    def _handle_expiration_lookup_failure(
+        self,
+        sandbox_id: str,
+        exc: HTTPException,
+        fallback_mount_keys: Optional[list[str]],
+    ) -> None:
+        """Handle a failed container lookup during expiration (gone or transient error)."""
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            self._remove_expiration_tracking(sandbox_id)
+            self._cleanup_windows_oem_volume(sandbox_id, None)
+            if fallback_mount_keys:
+                self._release_ossfs_mounts(fallback_mount_keys)
+            return
+
+        with self._expiration_lock:
+            current_expires = self._sandbox_expirations.get(sandbox_id)
+        now = datetime.now(timezone.utc)
+        if current_expires and current_expires > now:
+            logger.info(
+                "Sandbox %s expiration was renewed; skipping retry.",
+                sandbox_id,
+            )
+            return
+
+        logger.warning(
+            "Failed to fetch sandbox %s for expiration: %s — "
+            "scheduling retry in 30s",
+            sandbox_id,
+            exc.detail,
+        )
+        retry_at = now + timedelta(seconds=30)
+        self._schedule_expiration(
+            sandbox_id,
+            retry_at,
+            update_expiration=False,
+            fallback_mount_keys=fallback_mount_keys,
+        )
+
+    @staticmethod
+    def _terminate_expired_container(sandbox_id: str, container) -> None:
         try:
             state = container.attrs.get("State", {})
             if state.get("Running", False):
@@ -425,12 +530,6 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
             container.remove(force=True)
         except DockerException as exc:
             logger.warning("Failed to remove expired sandbox %s: %s", sandbox_id, exc)
-
-        self._remove_expiration_tracking(sandbox_id)
-        # Ensure sidecar is also cleaned up on expiration
-        self._cleanup_egress_sidecar(sandbox_id)
-        self._cleanup_windows_oem_volume(sandbox_id, labels)
-        self._release_ossfs_mounts(mount_keys)
 
     def _restore_existing_sandboxes(self) -> None:
         """On startup, rebuild expiration timers for containers already running."""
@@ -446,20 +545,6 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
         expired_entries: list[tuple[str, list[str]]] = []
         now = datetime.now(timezone.utc)
 
-        def _parse_and_accumulate_mount_refs(labels: dict) -> list[str]:
-            mount_keys_raw = labels.get(SANDBOX_OSSFS_MOUNTS_LABEL, "[]")
-            try:
-                parsed = json.loads(mount_keys_raw)
-            except (TypeError, json.JSONDecodeError):
-                parsed = []
-            keys: list[str] = []
-            if isinstance(parsed, list):
-                for key in parsed:
-                    if isinstance(key, str) and key:
-                        keys.append(key)
-                        restored_mount_refs[key] = restored_mount_refs.get(key, 0) + 1
-            return keys
-
         # Pass 1: collect ref counts for ALL sandbox containers (alive + expired)
         # and schedule timers for alive ones.  Expired sandboxes are deferred to
         # pass 2 so that ref counts are fully populated before any release.
@@ -474,28 +559,14 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
             if not sandbox_id:
                 continue
 
-            mount_keys = _parse_and_accumulate_mount_refs(labels)
+            mount_keys = _parse_ossfs_mount_keys(labels)
+            self._accumulate_mount_refs(restored_mount_refs, mount_keys)
 
-            expires_label = labels.get(SANDBOX_EXPIRES_AT_LABEL)
-            if expires_label:
-                expires_at = parse_timestamp(expires_label)
-            elif self._has_manual_cleanup(labels):
-                restored += 1
-                continue
-            else:
-                logger.warning(
-                    "Sandbox %s missing expires-at label; skipping expiration scheduling.",
-                    sandbox_id,
-                )
-                continue
-
-            if expires_at <= now:
-                logger.info("Sandbox %s already expired; terminating now.", sandbox_id)
+            outcome = self._restore_sandbox_expiration(sandbox_id, labels, now)
+            if outcome == _RESTORE_EXPIRED:
                 expired_entries.append((sandbox_id, mount_keys))
-                continue
-
-            self._schedule_expiration(sandbox_id, expires_at)
-            restored += 1
+            elif outcome == _RESTORE_RESTORED:
+                restored += 1
 
         # Populate ref counts before expiring anything so _release_ossfs_mount
         # can properly decrement and unmount.
@@ -509,6 +580,42 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
             self._expire_sandbox(sandbox_id, fallback_mount_keys=cached_mount_keys)
 
         # Cleanup orphan sidecars (no matching sandbox container)
+        self._cleanup_orphan_sidecars(seen_sidecars)
+
+        if restored:
+            logger.info("Restored expiration timers for %d sandbox(es).", restored)
+
+    @staticmethod
+    def _accumulate_mount_refs(mount_refs: dict[str, int], mount_keys: list[str]) -> None:
+        for key in mount_keys:
+            mount_refs[key] = mount_refs.get(key, 0) + 1
+
+    def _restore_sandbox_expiration(self, sandbox_id: str, labels: dict, now: datetime) -> str:
+        """Schedule the expiration timer of a restored sandbox.
+
+        Returns ``_RESTORE_RESTORED`` when a timer was restored (or the sandbox
+        uses manual cleanup), ``_RESTORE_EXPIRED`` when the sandbox is already
+        expired, and ``_RESTORE_SKIPPED`` otherwise.
+        """
+        expires_label = labels.get(SANDBOX_EXPIRES_AT_LABEL)
+        if not expires_label:
+            if self._has_manual_cleanup(labels):
+                return _RESTORE_RESTORED
+            logger.warning(
+                "Sandbox %s missing expires-at label; skipping expiration scheduling.",
+                sandbox_id,
+            )
+            return _RESTORE_SKIPPED
+
+        expires_at = parse_timestamp(expires_label)
+        if expires_at <= now:
+            logger.info("Sandbox %s already expired; terminating now.", sandbox_id)
+            return _RESTORE_EXPIRED
+
+        self._schedule_expiration(sandbox_id, expires_at)
+        return _RESTORE_RESTORED
+
+    def _cleanup_orphan_sidecars(self, seen_sidecars: set[str]) -> None:
         for orphan_id in seen_sidecars:
             try:
                 self._get_container_by_sandbox_id(orphan_id)
@@ -519,9 +626,6 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                     logger.warning(
                         "Failed to check sandbox %s for orphan sidecar cleanup: %s", orphan_id, exc
                     )
-
-        if restored:
-            logger.info("Restored expiration timers for %d sandbox(es).", restored)
 
     def _normalize_platform_key(self, platform: Optional[PlatformSpec]) -> str:
         if platform is None:
@@ -673,55 +777,13 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
 
         status_section = container.attrs.get("State", {})
         status_value = (status_section.get("Status") or container.status or "").lower()
-        running = status_section.get("Running", False)
-        paused = status_section.get("Paused", False)
-        restarting = status_section.get("Restarting", False)
-        exit_code = status_section.get("ExitCode")
         finished_at = status_section.get("FinishedAt")
-
-        if running and not paused:
-            state = "Running"
-            reason = "CONTAINER_RUNNING"
-            message = "Sandbox container is running."
-        elif paused:
-            state = "Paused"
-            reason = "CONTAINER_PAUSED"
-            message = "Sandbox container is paused."
-        elif restarting:
-            state = "Running"
-            reason = "CONTAINER_RESTARTING"
-            message = "Sandbox container is restarting."
-        elif status_value in {"created", "starting"}:
-            state = "Pending"
-            reason = "CONTAINER_STARTING"
-            message = "Sandbox container is starting."
-        elif status_value in {"exited", "dead"}:
-            if exit_code == 0:
-                state = "Terminated"
-                reason = "CONTAINER_EXITED"
-                message = "Sandbox container exited successfully."
-            else:
-                state = "Failed"
-                reason = "CONTAINER_EXITED_ERROR"
-                message = f"Sandbox container exited with code {exit_code}."
-        else:
-            state = "Unknown"
-            reason = "CONTAINER_STATE_UNKNOWN"
-            message = f"Sandbox container is in state '{status_value or 'unknown'}'."
+        state, reason, message = _derive_container_state(status_section, status_value)
 
         metadata = {
             key: value
             for key, value in labels.items()
-            if key
-            not in {
-                SANDBOX_ID_LABEL,
-                SANDBOX_EXPIRES_AT_LABEL,
-                SANDBOX_MANUAL_CLEANUP_LABEL,
-                SANDBOX_PLATFORM_OS_LABEL,
-                SANDBOX_PLATFORM_ARCH_LABEL,
-                SANDBOX_SNAPSHOT_ID_LABEL,
-                ACCESS_RENEW_EXTEND_SECONDS_METADATA_KEY,
-            }
+            if key not in _RESERVED_SANDBOX_LABELS
         } or None
         entrypoint = container.attrs.get("Config", {}).get("Cmd") or []
         if isinstance(entrypoint, str):
@@ -734,7 +796,7 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
         created_at = parse_timestamp(container.attrs.get("Created"))
         last_transition_at = (
             parse_timestamp(finished_at)
-            if finished_at and finished_at != "0001-01-01T00:00:00Z"
+            if finished_at and finished_at != _DOCKER_ZERO_TIME
             else created_at
         )
         expires_at = self._get_tracked_expiration(resolved_id, labels)
@@ -1120,15 +1182,7 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                         image_uri,
                     )
                     return
-                image_attrs = getattr(image, "attrs", {}) or {}
-                image_os = (image_attrs.get("Os") or image_attrs.get("os") or "").lower()
-                image_arch = (
-                    image_attrs.get("Architecture")
-                    or image_attrs.get("architecture")
-                    or ""
-                ).lower()
-                image_os = self._normalize_os(image_os) or image_os
-                image_arch = self._normalize_arch(image_arch) or image_arch
+                image_os, image_arch = self._cached_image_platform(image)
                 requested_os = self._normalize_os(expected_platform.os) or expected_platform.os.lower()
                 requested_arch = (
                     self._normalize_arch(expected_platform.arch) or expected_platform.arch.lower()
@@ -1167,6 +1221,19 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                 },
             ) from exc
 
+    def _cached_image_platform(self, image) -> tuple[str, str]:
+        """Return the normalized (os, arch) of a locally cached image."""
+        image_attrs = getattr(image, "attrs", {}) or {}
+        image_os = (image_attrs.get("Os") or image_attrs.get("os") or "").lower()
+        image_arch = (
+            image_attrs.get("Architecture")
+            or image_attrs.get("architecture")
+            or ""
+        ).lower()
+        image_os = self._normalize_os(image_os) or image_os
+        image_arch = self._normalize_arch(image_arch) or image_arch
+        return image_os, image_arch
+
     def _provision_sandbox(
         self,
         sandbox_id: str,
@@ -1182,11 +1249,9 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                 auto_created_volumes, separators=(",", ":"),
             )
         image_uri, auth_config = self._resolve_image_auth(request, sandbox_id)
-        mem_limit, nano_cpus, gpu_count = self._resolve_resource_limits(request)
-        egress_token: Optional[str] = None
-        requested_windows_profile = is_windows_platform(request.platform)
+        resource_limits = self._resolve_resource_limits(request)
 
-        if requested_windows_profile:
+        if is_windows_platform(request.platform):
             validate_windows_resource_limits(request.resource_limits.root or {})
             validate_windows_runtime_prerequisites()
 
@@ -1198,113 +1263,18 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                 separators=(",", ":"),
             )
 
-        sidecar_container = None
         try:
-            # For dockur/windows profile, resourceLimits are translated to
-            # guest envs (RAM_SIZE/CPU_CORES/DISK_SIZE). Avoid applying
-            # container cgroup memory/cpu limits to the outer Linux container,
-            # which can OOM-kill QEMU during installation/runtime. GPU
-            # passthrough is likewise suppressed: the Windows guest runs inside
-            # QEMU and would not see GPUs exposed to the outer container.
-            effective_mem_limit = None if requested_windows_profile else mem_limit
-            effective_nano_cpus = None if requested_windows_profile else nano_cpus
-            effective_gpu_count = None if requested_windows_profile else gpu_count
-
-            # Build volume bind mounts from request volumes.
-            # pvc_inspect_cache carries Docker volume inspect data from the
-            # validation phase, avoiding a redundant API call.
-            volume_binds = self._build_volume_binds(request.volumes, pvc_inspect_cache)
-
-            host_config_kwargs: Dict[str, Any]
-            exposed_ports: Optional[list[str]] = ["44772", "8080"]
-            if requested_windows_profile:
-                # dockur/windows exposes RDP and noVNC/web UI on these ports.
-                # https://github.com/dockur/windows/blob/master/Dockerfile
-                exposed_ports.extend(["3389/tcp", "3389/udp", "8006/tcp"])
-            container_exposed_ports: Optional[list[str]] = exposed_ports
-
-            if request.network_policy:
-                egress_token = generate_egress_token()
-                labels[SANDBOX_EGRESS_AUTH_TOKEN_METADATA_KEY] = egress_token
-                sidecar_port_bindings = allocate_port_bindings(exposed_ports)
-                host_execd_port = sidecar_port_bindings["44772"][1]
-                host_http_port = sidecar_port_bindings["8080"][1]
-                extra_sidecar_port_bindings = {
-                    port: binding
-                    for port, binding in sidecar_port_bindings.items()
-                    if port not in {"44772", "8080"}
-                }
-                sidecar_container = self._start_egress_sidecar(
-                    sandbox_id=sandbox_id,
-                    network_policy=request.network_policy,
-                    egress_token=egress_token,
-                    host_execd_port=host_execd_port,
-                    host_http_port=host_http_port,
-                    extra_port_bindings=extra_sidecar_port_bindings,
-                )
-                labels[SANDBOX_EMBEDDING_PROXY_PORT_LABEL] = str(host_execd_port)
-                labels[SANDBOX_HTTP_PORT_LABEL] = str(host_http_port)
-                host_config_kwargs = self._base_host_config_kwargs(
-                    effective_mem_limit, effective_nano_cpus, f"container:{sidecar_container.id}",
-                    gpu_count=effective_gpu_count,
-                )
-                # Container network namespace is shared with sidecar. Docker rejects
-                # exposing ports on the main container in "container:<id>" mode.
-                container_exposed_ports = None
-                # Drop NET_ADMIN for the main container; only the sidecar should keep it
-                cap_drop = set(host_config_kwargs.get("cap_drop") or [])
-                cap_drop.add("NET_ADMIN")
-                if cap_drop:
-                    host_config_kwargs["cap_drop"] = list(cap_drop)
-            else:
-                host_config_kwargs = self._base_host_config_kwargs(
-                    effective_mem_limit, effective_nano_cpus, self.network_mode,
-                    gpu_count=effective_gpu_count,
-                )
-                if self.network_mode != HOST_NETWORK_MODE:
-                    port_bindings = allocate_port_bindings(exposed_ports)
-                    host_execd_port = port_bindings["44772"][1]
-                    host_http_port = port_bindings["8080"][1]
-                    host_config_kwargs["port_bindings"] = normalize_port_bindings(port_bindings)
-                    labels[SANDBOX_EMBEDDING_PROXY_PORT_LABEL] = str(host_execd_port)
-                    labels[SANDBOX_HTTP_PORT_LABEL] = str(host_http_port)
-                else:
-                    exposed_ports = None
-
-            # Inject volume bind mounts into Docker host config
-            if volume_binds:
-                host_config_kwargs["binds"] = volume_binds
-            if requested_windows_profile:
-                host_config_kwargs = apply_windows_runtime_host_config_defaults(
-                    host_config_kwargs,
-                    sandbox_id,
-                )
-                environment = inject_windows_resource_limits_env(
-                    environment,
-                    request.resource_limits.root or {},
-                )
-                environment = inject_windows_user_ports(environment, exposed_ports)
-
-            created_container = self._create_and_start_container(
+            # The egress sidecar (if any) is removed by the callee on failure.
+            created_container = self._create_provisioned_container(
                 sandbox_id,
+                request,
                 image_uri,
-                request.entrypoint,
                 labels,
                 environment,
-                host_config_kwargs,
-                container_exposed_ports,
-                request.platform,
+                resource_limits,
+                pvc_inspect_cache,
             )
         except Exception:
-            if sidecar_container is not None:
-                try:
-                    sidecar_container.remove(force=True)
-                except DockerException as cleanup_exc:
-                    logger.warning(
-                        "Failed to cleanup egress sidecar for sandbox %s: %s",
-                        sandbox_id,
-                        cleanup_exc,
-                    )
             self._release_ossfs_mounts(ossfs_mount_keys)
             self._cleanup_managed_volumes(sandbox_id, auto_created_volumes or [])
             raise
@@ -1328,6 +1298,169 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
             expiresAt=expires_at,
             createdAt=created_at,
             entrypoint=request.entrypoint,
+        )
+
+    def _create_provisioned_container(
+        self,
+        sandbox_id: str,
+        request: CreateSandboxRequest,
+        image_uri: str,
+        labels: dict[str, str],
+        environment: list[str],
+        resource_limits: tuple,
+        pvc_inspect_cache: Optional[dict[str, dict]],
+    ):
+        """Configure networking, volumes and runtime profile, then create the container."""
+        requested_windows_profile = is_windows_platform(request.platform)
+        mem_limit, nano_cpus, gpu_count = resource_limits
+        if requested_windows_profile:
+            # For dockur/windows profile, resourceLimits are translated to
+            # guest envs (RAM_SIZE/CPU_CORES/DISK_SIZE). Avoid applying
+            # container cgroup memory/cpu limits to the outer Linux container,
+            # which can OOM-kill QEMU during installation/runtime. GPU
+            # passthrough is likewise suppressed: the Windows guest runs inside
+            # QEMU and would not see GPUs exposed to the outer container.
+            mem_limit, nano_cpus, gpu_count = None, None, None
+
+        # Build volume bind mounts from request volumes.
+        # pvc_inspect_cache carries Docker volume inspect data from the
+        # validation phase, avoiding a redundant API call.
+        volume_binds = self._build_volume_binds(request.volumes, pvc_inspect_cache)
+
+        exposed_ports: Optional[list[str]] = ["44772", "8080"]
+        if requested_windows_profile:
+            # dockur/windows exposes RDP and noVNC/web UI on these ports.
+            # https://github.com/dockur/windows/blob/master/Dockerfile
+            exposed_ports.extend(["3389/tcp", "3389/udp", "8006/tcp"])
+        container_exposed_ports: Optional[list[str]] = exposed_ports
+
+        if request.network_policy:
+            sidecar_container = self._start_egress_sidecar_for_request(
+                sandbox_id, request.network_policy, labels, exposed_ports
+            )
+            try:
+                host_config_kwargs = self._sidecar_host_config_kwargs(
+                    sidecar_container, mem_limit, nano_cpus, gpu_count
+                )
+                # Container network namespace is shared with sidecar. Docker rejects
+                # exposing ports on the main container in "container:<id>" mode.
+                return self._finalize_and_create_container(
+                    sandbox_id, request, image_uri, labels, environment,
+                    host_config_kwargs, volume_binds, exposed_ports, None,
+                )
+            except Exception:
+                try:
+                    sidecar_container.remove(force=True)
+                except DockerException as cleanup_exc:
+                    logger.warning(
+                        _EGRESS_SIDECAR_CLEANUP_FAILED_LOG,
+                        sandbox_id,
+                        cleanup_exc,
+                    )
+                raise
+
+        host_config_kwargs = self._base_host_config_kwargs(
+            mem_limit, nano_cpus, self.network_mode,
+            gpu_count=gpu_count,
+        )
+        if self.network_mode != HOST_NETWORK_MODE:
+            port_bindings = allocate_port_bindings(exposed_ports)
+            host_execd_port = port_bindings["44772"][1]
+            host_http_port = port_bindings["8080"][1]
+            host_config_kwargs["port_bindings"] = normalize_port_bindings(port_bindings)
+            labels[SANDBOX_EMBEDDING_PROXY_PORT_LABEL] = str(host_execd_port)
+            labels[SANDBOX_HTTP_PORT_LABEL] = str(host_http_port)
+        else:
+            exposed_ports = None
+
+        return self._finalize_and_create_container(
+            sandbox_id, request, image_uri, labels, environment,
+            host_config_kwargs, volume_binds, exposed_ports, container_exposed_ports,
+        )
+
+    def _start_egress_sidecar_for_request(
+        self,
+        sandbox_id: str,
+        network_policy: NetworkPolicy,
+        labels: dict[str, str],
+        exposed_ports: list[str],
+    ):
+        """Allocate host ports, start the egress sidecar and record its ports in labels."""
+        egress_token = generate_egress_token()
+        labels[SANDBOX_EGRESS_AUTH_TOKEN_METADATA_KEY] = egress_token
+        sidecar_port_bindings = allocate_port_bindings(exposed_ports)
+        host_execd_port = sidecar_port_bindings["44772"][1]
+        host_http_port = sidecar_port_bindings["8080"][1]
+        extra_sidecar_port_bindings = {
+            port: binding
+            for port, binding in sidecar_port_bindings.items()
+            if port not in {"44772", "8080"}
+        }
+        sidecar_container = self._start_egress_sidecar(
+            sandbox_id=sandbox_id,
+            network_policy=network_policy,
+            egress_token=egress_token,
+            host_execd_port=host_execd_port,
+            host_http_port=host_http_port,
+            extra_port_bindings=extra_sidecar_port_bindings,
+        )
+        labels[SANDBOX_EMBEDDING_PROXY_PORT_LABEL] = str(host_execd_port)
+        labels[SANDBOX_HTTP_PORT_LABEL] = str(host_http_port)
+        return sidecar_container
+
+    def _sidecar_host_config_kwargs(
+        self,
+        sidecar_container,
+        mem_limit: Optional[int],
+        nano_cpus: Optional[int],
+        gpu_count: Optional[int],
+    ) -> Dict[str, Any]:
+        host_config_kwargs = self._base_host_config_kwargs(
+            mem_limit, nano_cpus, f"container:{sidecar_container.id}",
+            gpu_count=gpu_count,
+        )
+        # Drop NET_ADMIN for the main container; only the sidecar should keep it
+        cap_drop = set(host_config_kwargs.get("cap_drop") or [])
+        cap_drop.add("NET_ADMIN")
+        if cap_drop:
+            host_config_kwargs["cap_drop"] = list(cap_drop)
+        return host_config_kwargs
+
+    def _finalize_and_create_container(
+        self,
+        sandbox_id: str,
+        request: CreateSandboxRequest,
+        image_uri: str,
+        labels: dict[str, str],
+        environment: list[str],
+        host_config_kwargs: Dict[str, Any],
+        volume_binds: list[str],
+        exposed_ports: Optional[list[str]],
+        container_exposed_ports: Optional[list[str]],
+    ):
+        # Inject volume bind mounts into Docker host config
+        if volume_binds:
+            host_config_kwargs["binds"] = volume_binds
+        if is_windows_platform(request.platform):
+            host_config_kwargs = apply_windows_runtime_host_config_defaults(
+                host_config_kwargs,
+                sandbox_id,
+            )
+            environment = inject_windows_resource_limits_env(
+                environment,
+                request.resource_limits.root or {},
+            )
+            environment = inject_windows_user_ports(environment, exposed_ports)
+
+        return self._create_and_start_container(
+            sandbox_id,
+            image_uri,
+            request.entrypoint,
+            labels,
+            environment,
+            host_config_kwargs,
+            container_exposed_ports,
+            request.platform,
         )
 
     def _is_user_defined_network(self) -> bool:
@@ -1556,33 +1689,21 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
             HTTPException: When the named volume does not exist, inspection
                 fails, or subPath constraints are violated.
         """
+        vol_info, auto_created = self._inspect_or_create_pvc_volume(volume)
+
+        # --- subPath validation for Docker named volumes ---
+        if volume.sub_path:
+            self._validate_pvc_sub_path(volume, vol_info)
+
+        return vol_info, auto_created
+
+    def _inspect_or_create_pvc_volume(self, volume) -> tuple[dict, bool]:
+        """Inspect the Docker named volume, auto-creating it when allowed."""
         volume_name = volume.pvc.claim_name
-        auto_created = False
         try:
-            vol_info = self.docker_client.api.inspect_volume(volume_name)
+            return self.docker_client.api.inspect_volume(volume_name), False
         except DockerNotFound:
-            if volume.pvc.create_if_not_exists:
-                # Auto-create the Docker named volume
-                try:
-                    self.docker_client.api.create_volume(
-                        name=volume_name,
-                        labels={SANDBOX_MANAGED_VOLUMES_LABEL: "server"},
-                    )
-                    logger.info("Auto-created Docker named volume '%s'", volume_name)
-                    vol_info = self.docker_client.api.inspect_volume(volume_name)
-                    auto_created = True
-                except DockerException as create_exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail={
-                            "code": SandboxErrorCodes.PVC_VOLUME_INSPECT_FAILED,
-                            "message": (
-                                f"Volume '{volume.name}': failed to auto-create Docker "
-                                f"named volume '{volume_name}': {create_exc}"
-                            ),
-                        },
-                    ) from create_exc
-            else:
+            if not volume.pvc.create_if_not_exists:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail={
@@ -1594,6 +1715,7 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                         ),
                     },
                 )
+            return self._auto_create_pvc_volume(volume, volume_name), True
         except DockerException as exc:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1606,114 +1728,142 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                 },
             ) from exc
 
-        # --- subPath validation for Docker named volumes ---
-        if volume.sub_path:
-            driver = vol_info.get("Driver", "")
-            if driver != "local":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "code": SandboxErrorCodes.PVC_SUBPATH_UNSUPPORTED_DRIVER,
-                        "message": (
-                            f"Volume '{volume.name}': subPath is only supported for "
-                            f"Docker named volumes using the 'local' driver, but "
-                            f"volume '{volume_name}' uses driver '{driver}'."
-                        ),
-                    },
-                )
+    def _auto_create_pvc_volume(self, volume, volume_name: str) -> dict:
+        """Auto-create the Docker named volume and return its inspect data."""
+        try:
+            self.docker_client.api.create_volume(
+                name=volume_name,
+                labels={SANDBOX_MANAGED_VOLUMES_LABEL: "server"},
+            )
+            logger.info("Auto-created Docker named volume '%s'", volume_name)
+            return self.docker_client.api.inspect_volume(volume_name)
+        except DockerException as create_exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={
+                    "code": SandboxErrorCodes.PVC_VOLUME_INSPECT_FAILED,
+                    "message": (
+                        f"Volume '{volume.name}': failed to auto-create Docker "
+                        f"named volume '{volume_name}': {create_exc}"
+                    ),
+                },
+            ) from create_exc
 
-            mountpoint = vol_info.get("Mountpoint", "")
-            if not mountpoint:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "code": SandboxErrorCodes.PVC_SUBPATH_UNSUPPORTED_DRIVER,
-                        "message": (
-                            f"Volume '{volume.name}': cannot resolve subPath because "
-                            f"Docker named volume '{volume_name}' has no Mountpoint."
-                        ),
-                    },
-                )
-
-            resolved_path = posixpath.normpath(
-                posixpath.join(mountpoint, volume.sub_path)
+    @staticmethod
+    def _validate_pvc_sub_path(volume, vol_info: dict) -> None:
+        """Validate subPath constraints for a Docker named volume."""
+        volume_name = volume.pvc.claim_name
+        driver = vol_info.get("Driver", "")
+        if driver != "local":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": SandboxErrorCodes.PVC_SUBPATH_UNSUPPORTED_DRIVER,
+                    "message": (
+                        f"Volume '{volume.name}': subPath is only supported for "
+                        f"Docker named volumes using the 'local' driver, but "
+                        f"volume '{volume_name}' uses driver '{driver}'."
+                    ),
+                },
             )
 
-            # ── Path-escape check (lexical + symlink) ──
-            #
-            # 1. Lexical check via normpath + path-boundary-aware startswith.
-            #    Use mountpoint + "/" to avoid false positives when one
-            #    mountpoint is a prefix of another (e.g., …/_data vs …/_data2).
-            #    Docker Mountpoint paths are always POSIX, so use "/" directly.
-            mountpoint_prefix = (
-                mountpoint if mountpoint.endswith("/") else mountpoint + "/"
+        mountpoint = vol_info.get("Mountpoint", "")
+        if not mountpoint:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": SandboxErrorCodes.PVC_SUBPATH_UNSUPPORTED_DRIVER,
+                    "message": (
+                        f"Volume '{volume.name}': cannot resolve subPath because "
+                        f"Docker named volume '{volume_name}' has no Mountpoint."
+                    ),
+                },
             )
-            if resolved_path != mountpoint and not resolved_path.startswith(
-                mountpoint_prefix
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "code": SandboxErrorCodes.INVALID_SUB_PATH,
-                        "message": (
-                            f"Volume '{volume.name}': resolved subPath escapes the "
-                            f"volume mountpoint."
-                        ),
-                    },
-                )
 
-            # 2. Symlink-aware check (best-effort).
-            #    Docker volume Mountpoint dirs are typically root-owned and not
-            #    readable by the server process.  Using strict=True so that
-            #    realpath raises OSError when it cannot traverse a directory
-            #    instead of silently returning the unresolved lexical path
-            #    (which would make this check a no-op).  When the path IS
-            #    accessible, this detects symlink-escape attacks (e.g., a
-            #    malicious symlink datasets -> /).
-            try:
-                canonical_mountpoint = os.path.realpath(
-                    mountpoint, strict=True
-                )
-                canonical_resolved = os.path.realpath(
-                    resolved_path, strict=True
-                )
-                # os.path.realpath returns OS-native separators, so use
-                # os.sep here (unlike the lexical check above which operates
-                # on POSIX-normalised Docker Mountpoint strings).
-                canonical_prefix = (
-                    canonical_mountpoint
-                    if canonical_mountpoint.endswith(os.sep)
-                    else canonical_mountpoint + os.sep
-                )
-                if (
-                    canonical_resolved != canonical_mountpoint
-                    and not canonical_resolved.startswith(canonical_prefix)
-                ):
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail={
-                            "code": SandboxErrorCodes.INVALID_SUB_PATH,
-                            "message": (
-                                f"Volume '{volume.name}': resolved subPath escapes "
-                                f"the volume mountpoint after symlink resolution."
-                            ),
-                        },
-                    )
-            except OSError:
-                # Cannot access volume paths (expected for non-root server).
-                # Lexical validation above is still enforced; the symlink
-                # check is skipped because we cannot resolve the real paths.
-                pass
+        resolved_path = posixpath.normpath(
+            posixpath.join(mountpoint, volume.sub_path)
+        )
 
-            # NOTE: We intentionally do NOT check os.path.exists(resolved_path)
-            # here.  Docker volume Mountpoint directories (e.g.,
-            # /var/lib/docker/volumes/…/_data) are typically owned by root and
-            # not readable by the server process.  os.path.exists() returns
-            # False when the process lacks permission to stat the path, causing
-            # false-negative rejections.  If the subPath does not actually
-            # exist, Docker will report the error at container creation time.
+        # ── Path-escape check (lexical + symlink) ──
+        #
+        # 1. Lexical check via normpath + path-boundary-aware startswith.
+        #    Use mountpoint + "/" to avoid false positives when one
+        #    mountpoint is a prefix of another (e.g., …/_data vs …/_data2).
+        #    Docker Mountpoint paths are always POSIX, so use "/" directly.
+        mountpoint_prefix = (
+            mountpoint if mountpoint.endswith("/") else mountpoint + "/"
+        )
+        if resolved_path != mountpoint and not resolved_path.startswith(
+            mountpoint_prefix
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": SandboxErrorCodes.INVALID_SUB_PATH,
+                    "message": (
+                        f"Volume '{volume.name}': resolved subPath escapes the "
+                        f"volume mountpoint."
+                    ),
+                },
+            )
 
-        return vol_info, auto_created
+        # 2. Symlink-aware check (best-effort).
+        DockerSandboxService._check_pvc_symlink_escape(volume, mountpoint, resolved_path)
+
+        # NOTE: We intentionally do NOT check os.path.exists(resolved_path)
+        # here.  Docker volume Mountpoint directories (e.g.,
+        # /var/lib/docker/volumes/…/_data) are typically owned by root and
+        # not readable by the server process.  os.path.exists() returns
+        # False when the process lacks permission to stat the path, causing
+        # false-negative rejections.  If the subPath does not actually
+        # exist, Docker will report the error at container creation time.
+
+    @staticmethod
+    def _check_pvc_symlink_escape(volume, mountpoint: str, resolved_path: str) -> None:
+        """Best-effort symlink-aware path-escape check for a PVC subPath.
+
+        Docker volume Mountpoint dirs are typically root-owned and not
+        readable by the server process.  Using strict=True so that
+        realpath raises OSError when it cannot traverse a directory
+        instead of silently returning the unresolved lexical path
+        (which would make this check a no-op).  When the path IS
+        accessible, this detects symlink-escape attacks (e.g., a
+        malicious symlink datasets -> /).
+        """
+        try:
+            canonical_mountpoint = os.path.realpath(
+                mountpoint, strict=True
+            )
+            canonical_resolved = os.path.realpath(
+                resolved_path, strict=True
+            )
+        except OSError:
+            # Cannot access volume paths (expected for non-root server).
+            # Lexical validation is still enforced; the symlink
+            # check is skipped because we cannot resolve the real paths.
+            return
+        # os.path.realpath returns OS-native separators, so use
+        # os.sep here (unlike the lexical check which operates
+        # on POSIX-normalised Docker Mountpoint strings).
+        canonical_prefix = (
+            canonical_mountpoint
+            if canonical_mountpoint.endswith(os.sep)
+            else canonical_mountpoint + os.sep
+        )
+        if (
+            canonical_resolved != canonical_mountpoint
+            and not canonical_resolved.startswith(canonical_prefix)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": SandboxErrorCodes.INVALID_SUB_PATH,
+                    "message": (
+                        f"Volume '{volume.name}': resolved subPath escapes "
+                        f"the volume mountpoint after symlink resolution."
+                    ),
+                },
+            )
 
     def _build_volume_binds(
         self,
@@ -1757,39 +1907,42 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
         for volume in volumes:
             container_path = volume.mount_path
             mode = "ro" if volume.read_only else "rw"
-
-            if volume.host is not None:
-                # Resolve the concrete host path (host.path + optional subPath)
-                host_path = volume.host.path
-                if volume.sub_path:
-                    host_path = os.path.normpath(
-                        os.path.join(host_path, volume.sub_path)
-                    )
-                binds.append(f"{host_path}:{container_path}:{mode}")
-
-            elif volume.pvc is not None:
-                if volume.sub_path:
-                    # Resolve the named volume's host-side Mountpoint and append
-                    # the subPath to produce a regular bind mount.  Validation
-                    # has already ensured the driver is "local" and the resolved
-                    # path is safe.  Reuse cached inspect data to avoid a
-                    # redundant Docker API call and potential race condition.
-                    vol_info = cache.get(volume.pvc.claim_name, {})
-                    mountpoint = vol_info.get("Mountpoint", "")
-                    resolved = posixpath.normpath(
-                        posixpath.join(mountpoint, volume.sub_path)
-                    )
-                    binds.append(f"{resolved}:{container_path}:{mode}")
-                else:
-                    # No subPath: use claimName directly as Docker volume ref.
-                    binds.append(
-                        f"{volume.pvc.claim_name}:{container_path}:{mode}"
-                    )
-            elif volume.ossfs is not None:
-                _, host_path = self._resolve_ossfs_paths(volume)
-                binds.append(f"{host_path}:{container_path}:{mode}")
+            source = self._volume_bind_source(volume, cache)
+            if source is not None:
+                binds.append(f"{source}:{container_path}:{mode}")
 
         return binds
+
+    def _volume_bind_source(self, volume, cache: dict[str, dict]) -> Optional[str]:
+        """Return the host path / named volume used as bind source for *volume*."""
+        if volume.host is not None:
+            # Resolve the concrete host path (host.path + optional subPath)
+            host_path = volume.host.path
+            if volume.sub_path:
+                host_path = os.path.normpath(
+                    os.path.join(host_path, volume.sub_path)
+                )
+            return host_path
+
+        if volume.pvc is not None:
+            if not volume.sub_path:
+                # No subPath: use claimName directly as Docker volume ref.
+                return volume.pvc.claim_name
+            # Resolve the named volume's host-side Mountpoint and append
+            # the subPath to produce a regular bind mount.  Validation
+            # has already ensured the driver is "local" and the resolved
+            # path is safe.  Reuse cached inspect data to avoid a
+            # redundant Docker API call and potential race condition.
+            vol_info = cache.get(volume.pvc.claim_name, {})
+            mountpoint = vol_info.get("Mountpoint", "")
+            return posixpath.normpath(
+                posixpath.join(mountpoint, volume.sub_path)
+            )
+
+        if volume.ossfs is not None:
+            _, host_path = self._resolve_ossfs_paths(volume)
+            return host_path
+        return None
 
     def list_sandboxes(self, request: ListSandboxesRequest) -> ListSandboxesResponse:
         """
@@ -1833,29 +1986,7 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
 
         sandboxes.sort(key=lambda s: s.created_at or datetime.min, reverse=True)
 
-        if request.pagination:
-            page = request.pagination.page
-            page_size = request.pagination.page_size
-        else:
-            page = 1
-            page_size = 20
-
-        total_items = len(sandboxes)
-        total_pages = math.ceil(total_items / page_size) if total_items else 0
-        start_index = (page - 1) * page_size
-        end_index = start_index + page_size
-        items = sandboxes[start_index:end_index]
-        has_next_page = page < total_pages
-
-        pagination_info = PaginationInfo(
-            page=page,
-            page_size=page_size,
-            total_items=total_items,
-            total_pages=total_pages,
-            has_next_page=has_next_page,
-        )
-
-        return ListSandboxesResponse(items=items, pagination=pagination_info)
+        return _paginate_sandboxes(sandboxes, request.pagination)
 
     def get_sandbox(self, sandbox_id: str) -> Sandbox:
         """
@@ -2430,28 +2561,8 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
             f"{OPENSANDBOX_EGRESS_TOKEN}={egress_token}",
         ]
 
-        sidecar_port_bindings: dict[str, tuple[str, int]] = {
-            "44772": ("0.0.0.0", host_execd_port),
-            "8080": ("0.0.0.0", host_http_port),
-        }
-        if extra_port_bindings:
-            sidecar_port_bindings.update(extra_port_bindings)
-
-        sidecar_host_config_kwargs: dict[str, Any] = {
-            "network_mode": BRIDGE_NETWORK_MODE,
-            "cap_add": ["NET_ADMIN"],
-            "port_bindings": normalize_port_bindings(sidecar_port_bindings),
-        }
-        if self.app_config.egress.disable_ipv6:
-            # Optional: disable IPv6 in the shared namespace when egress.disable_ipv6 is set.
-            sidecar_host_config_kwargs["sysctls"] = {
-                "net.ipv6.conf.all.disable_ipv6": 1,
-                "net.ipv6.conf.default.disable_ipv6": 1,
-                "net.ipv6.conf.lo.disable_ipv6": 1,
-            }
-
-        sidecar_host_config = self.docker_client.api.create_host_config(
-            **sidecar_host_config_kwargs
+        sidecar_port_bindings, sidecar_host_config = self._build_egress_sidecar_host_config(
+            host_execd_port, host_http_port, extra_port_bindings
         )
 
         sidecar_container = None
@@ -2485,26 +2596,13 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                 sidecar_container.start()
             return sidecar_container
         except Exception as exc:
-            if sidecar_container is not None:
-                try:
-                    with self._docker_operation("cleanup egress sidecar", sandbox_id):
-                        sidecar_container.remove(force=True)
-                except DockerException as cleanup_exc:
-                    logger.warning(
-                        "Failed to cleanup egress sidecar for sandbox %s: %s",
-                        sandbox_id,
-                        cleanup_exc,
-                    )
-            elif sidecar_container_id:
-                try:
-                    with self._docker_operation("cleanup egress sidecar (API)", sandbox_id):
-                        self.docker_client.api.remove_container(sidecar_container_id, force=True)
-                except DockerException as cleanup_exc:
-                    logger.warning(
-                        "Failed to cleanup egress sidecar for sandbox %s: %s",
-                        sandbox_id,
-                        cleanup_exc,
-                    )
+            self._remove_failed_container(
+                sandbox_id,
+                sidecar_container,
+                sidecar_container_id,
+                "cleanup egress sidecar",
+                _EGRESS_SIDECAR_CLEANUP_FAILED_LOG,
+            )
             if isinstance(exc, HTTPException):
                 raise exc
             raise HTTPException(
@@ -2514,6 +2612,60 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                     "message": "Egress sidecar container failed to start.",
                 },
             ) from exc
+
+    def _build_egress_sidecar_host_config(
+        self,
+        host_execd_port: int,
+        host_http_port: int,
+        extra_port_bindings: Optional[dict[str, tuple[str, int]]],
+    ) -> tuple[dict[str, tuple[str, int]], Any]:
+        sidecar_port_bindings: dict[str, tuple[str, int]] = {
+            "44772": ("0.0.0.0", host_execd_port),
+            "8080": ("0.0.0.0", host_http_port),
+        }
+        if extra_port_bindings:
+            sidecar_port_bindings.update(extra_port_bindings)
+
+        sidecar_host_config_kwargs: dict[str, Any] = {
+            "network_mode": BRIDGE_NETWORK_MODE,
+            "cap_add": ["NET_ADMIN"],
+            "port_bindings": normalize_port_bindings(sidecar_port_bindings),
+        }
+        assert self.app_config.egress is not None  # validated by ensure_egress_configured with networkPolicy
+        if self.app_config.egress.disable_ipv6:
+            # Optional: disable IPv6 in the shared namespace when egress.disable_ipv6 is set.
+            sidecar_host_config_kwargs["sysctls"] = {
+                "net.ipv6.conf.all.disable_ipv6": 1,
+                "net.ipv6.conf.default.disable_ipv6": 1,
+                "net.ipv6.conf.lo.disable_ipv6": 1,
+            }
+
+        sidecar_host_config = self.docker_client.api.create_host_config(
+            **sidecar_host_config_kwargs
+        )
+        return sidecar_port_bindings, sidecar_host_config
+
+    def _remove_failed_container(
+        self,
+        sandbox_id: str,
+        container,
+        container_id: Optional[str],
+        operation: str,
+        log_message: str,
+    ) -> None:
+        """Best-effort removal of a container whose creation/start failed."""
+        if container is not None:
+            try:
+                with self._docker_operation(operation, sandbox_id):
+                    container.remove(force=True)
+            except DockerException as cleanup_exc:
+                logger.warning(log_message, sandbox_id, cleanup_exc)
+        elif container_id:
+            try:
+                with self._docker_operation(f"{operation} (API)", sandbox_id):
+                    self.docker_client.api.remove_container(container_id, force=True)
+            except DockerException as cleanup_exc:
+                logger.warning(log_message, sandbox_id, cleanup_exc)
 
     def _create_and_start_container(
         self,
@@ -2538,24 +2690,17 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
         container_id: Optional[str] = None
         try:
             with self._docker_operation("create sandbox container", sandbox_id):
-                container_kwargs = {
-                    "image": image_uri,
-                    "command": bootstrap_command,
-                    "ports": (
-                        [normalize_container_port_spec(p) for p in exposed_ports]
-                        if exposed_ports
-                        else None
-                    ),
-                    "name": f"sandbox-{sandbox_id}",
-                    "environment": environment,
-                    "labels": labels,
-                    "host_config": host_config,
-                }
-                if not requested_windows_platform:
-                    container_kwargs["entrypoint"] = [BOOTSTRAP_PATH]
-                if docker_platform is not None:
-                    container_kwargs["platform"] = docker_platform
-
+                container_kwargs = self._build_container_create_kwargs(
+                    sandbox_id,
+                    image_uri,
+                    bootstrap_command,
+                    labels,
+                    environment,
+                    host_config,
+                    exposed_ports,
+                    requested_windows_platform,
+                    docker_platform,
+                )
                 response = self.docker_client.api.create_container(**container_kwargs)
             container_id = response.get("Id")
             if not container_id:
@@ -2573,82 +2718,105 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                 include_runtime_metadata=True,
             )
             if requested_windows_platform:
-                install_bat_bytes = fetch_execd_install_bat(
-                    docker_client=self.docker_client,
-                    execd_image=self.execd_image,
-                    cache=self._windows_profile_cache,
-                    cache_lock=self._execd_archive_lock,
-                    docker_operation=self._docker_operation,
-                    logger=logger,
-                )
-                execd_windows_bin_bytes = fetch_execd_windows_binary(
-                    docker_client=self.docker_client,
-                    execd_image=self.execd_image,
-                    cache=self._windows_profile_cache,
-                    cache_lock=self._execd_archive_lock,
-                    docker_operation=self._docker_operation,
-                    logger=logger,
-                )
-                install_windows_oem_scripts(
-                    container=container,
-                    sandbox_id=sandbox_id,
-                    install_bat_bytes=install_bat_bytes,
-                    execd_windows_bin_bytes=execd_windows_bin_bytes,
-                    ensure_directory=self._ensure_directory,
-                    docker_operation=self._docker_operation,
-                )
-                logger.info(
-                    "sandbox=%s | skip linux bootstrap/runtime injection for windows profile",
-                    sandbox_id,
-                )
+                self._install_windows_profile(container, sandbox_id)
             else:
                 self._prepare_sandbox_runtime(container, sandbox_id, runtime_platform)
             with self._docker_operation("start sandbox container", sandbox_id):
                 container.start()
             return container
         except Exception as exc:
-            if container is not None:
-                try:
-                    with self._docker_operation("cleanup sandbox container", sandbox_id):
-                        container.remove(force=True)
-                except DockerException as cleanup_exc:
-                    logger.warning(
-                        "Failed to cleanup container for sandbox %s: %s",
-                        sandbox_id,
-                        cleanup_exc,
-                    )
-            elif container_id:
-                try:
-                    with self._docker_operation("cleanup sandbox container (API)", sandbox_id):
-                        self.docker_client.api.remove_container(container_id, force=True)
-                except DockerException as cleanup_exc:
-                    logger.warning(
-                        "Failed to cleanup container for sandbox %s: %s",
-                        sandbox_id,
-                        cleanup_exc,
-                    )
-
+            self._remove_failed_container(
+                sandbox_id,
+                container,
+                container_id,
+                "cleanup sandbox container",
+                "Failed to cleanup container for sandbox %s: %s",
+            )
             if isinstance(exc, HTTPException):
                 raise exc
-            if isinstance(exc, TypeError) and docker_platform is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "code": SandboxErrorCodes.INVALID_PARAMETER,
-                        "message": (
-                            "The configured Docker client/daemon does not support "
-                            f"platform-aware container create for '{docker_platform}'."
-                        ),
-                    },
-                ) from exc
+            raise self._container_start_error(exc, docker_platform) from exc
 
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    @staticmethod
+    def _build_container_create_kwargs(
+        sandbox_id: str,
+        image_uri: str,
+        bootstrap_command: list[str],
+        labels: dict[str, str],
+        environment: list[str],
+        host_config: Any,
+        exposed_ports: Optional[list[str]],
+        requested_windows_platform: bool,
+        docker_platform: Optional[str],
+    ) -> dict[str, Any]:
+        container_kwargs: dict[str, Any] = {
+            "image": image_uri,
+            "command": bootstrap_command,
+            "ports": (
+                [normalize_container_port_spec(p) for p in exposed_ports]
+                if exposed_ports
+                else None
+            ),
+            "name": f"sandbox-{sandbox_id}",
+            "environment": environment,
+            "labels": labels,
+            "host_config": host_config,
+        }
+        if not requested_windows_platform:
+            container_kwargs["entrypoint"] = [BOOTSTRAP_PATH]
+        if docker_platform is not None:
+            container_kwargs["platform"] = docker_platform
+        return container_kwargs
+
+    def _install_windows_profile(self, container, sandbox_id: str) -> None:
+        install_bat_bytes = fetch_execd_install_bat(
+            docker_client=self.docker_client,
+            execd_image=self.execd_image,
+            cache=self._windows_profile_cache,
+            cache_lock=self._execd_archive_lock,
+            docker_operation=self._docker_operation,
+            logger=logger,
+        )
+        execd_windows_bin_bytes = fetch_execd_windows_binary(
+            docker_client=self.docker_client,
+            execd_image=self.execd_image,
+            cache=self._windows_profile_cache,
+            cache_lock=self._execd_archive_lock,
+            docker_operation=self._docker_operation,
+            logger=logger,
+        )
+        install_windows_oem_scripts(
+            container=container,
+            sandbox_id=sandbox_id,
+            install_bat_bytes=install_bat_bytes,
+            execd_windows_bin_bytes=execd_windows_bin_bytes,
+            ensure_directory=self._ensure_directory,
+            docker_operation=self._docker_operation,
+        )
+        logger.info(
+            "sandbox=%s | skip linux bootstrap/runtime injection for windows profile",
+            sandbox_id,
+        )
+
+    @staticmethod
+    def _container_start_error(exc: Exception, docker_platform: Optional[str]) -> HTTPException:
+        if isinstance(exc, TypeError) and docker_platform is not None:
+            return HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
                 detail={
-                    "code": SandboxErrorCodes.CONTAINER_START_FAILED,
-                    "message": f"Failed to create or start container: {str(exc)}",
+                    "code": SandboxErrorCodes.INVALID_PARAMETER,
+                    "message": (
+                        "The configured Docker client/daemon does not support "
+                        f"platform-aware container create for '{docker_platform}'."
+                    ),
                 },
-            ) from exc
+            )
+        return HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "code": SandboxErrorCodes.CONTAINER_START_FAILED,
+                "message": f"Failed to create or start container: {str(exc)}",
+            },
+        )
 
     @staticmethod
     def _parse_host_port_label(value: Optional[str], label_name: str) -> Optional[int]:

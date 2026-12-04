@@ -1164,6 +1164,94 @@ def test_expire_not_found_attempts_windows_oem_volume_cleanup():
     mock_remove.assert_called_once_with("sandbox-missing")
     mock_cleanup_oem.assert_called_once_with("sandbox-missing", None)
 
+def test_expire_lookup_error_schedules_retry():
+    service = DockerSandboxService(config=_app_config())
+
+    with (
+        patch.object(
+            service,
+            "_get_container_by_sandbox_id",
+            side_effect=HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail={}),
+        ),
+        patch.object(service, "_schedule_expiration") as mock_schedule,
+        patch.object(service, "_remove_expiration_tracking") as mock_remove,
+    ):
+        service._expire_sandbox("sandbox-flaky", fallback_mount_keys=["k1"])
+
+    mock_remove.assert_not_called()
+    mock_schedule.assert_called_once()
+    args, kwargs = mock_schedule.call_args
+    assert args[0] == "sandbox-flaky"
+    assert kwargs == {"update_expiration": False, "fallback_mount_keys": ["k1"]}
+
+
+def test_expire_lookup_error_skips_retry_when_renewed():
+    service = DockerSandboxService(config=_app_config())
+    service._sandbox_expirations["sandbox-renewed"] = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    with (
+        patch.object(
+            service,
+            "_get_container_by_sandbox_id",
+            side_effect=HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail={}),
+        ),
+        patch.object(service, "_schedule_expiration") as mock_schedule,
+    ):
+        service._expire_sandbox("sandbox-renewed")
+
+    mock_schedule.assert_not_called()
+
+
+@pytest.mark.asyncio
+@patch("opensandbox_server.services.docker.docker")
+async def test_egress_sidecar_removed_when_main_container_creation_fails(mock_docker):
+    mock_client = MagicMock()
+    mock_client.containers.list.return_value = []
+    mock_client.api.create_host_config.side_effect = lambda **kwargs: kwargs
+    mock_client.api.create_container.side_effect = [
+        {"Id": "sidecar-id"},
+        DockerException("main create failed"),
+    ]
+    sidecar = MagicMock(id="sidecar-id")
+    mock_client.containers.get.side_effect = [sidecar]
+    mock_docker.from_env.return_value = mock_client
+
+    cfg = _app_config()
+    cfg.docker.network_mode = "bridge"
+    cfg.egress = EgressConfig(image="egress:latest")
+    service = DockerSandboxService(config=cfg)
+
+    req = CreateSandboxRequest(
+        image=ImageSpec(uri="python:3.11"),
+        timeout=120,
+        resourceLimits=ResourceLimits(root={}),
+        env={},
+        metadata={},
+        entrypoint=["python"],
+        networkPolicy=NetworkPolicy(default_action="deny", egress=[]),
+    )
+
+    with (
+        patch("opensandbox_server.services.docker.generate_egress_token", return_value="egress-token"),
+        patch(
+            "opensandbox_server.services.docker.allocate_port_bindings",
+            return_value={
+                "44772": ("0.0.0.0", 44772),
+                "8080": ("0.0.0.0", 8080),
+            },
+        ),
+        patch.object(service, "_ensure_image_available"),
+        patch.object(service, "_release_ossfs_mounts") as mock_release,
+        pytest.raises(HTTPException) as exc,
+    ):
+        await service.create_sandbox(req)
+
+    assert exc.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert exc.value.detail["code"] == SandboxErrorCodes.CONTAINER_START_FAILED
+    sidecar.remove.assert_called_once_with(force=True)
+    mock_release.assert_called_once()
+
+
 def test_prepare_creation_context_allows_manual_cleanup():
     service = DockerSandboxService(config=_app_config())
     request = CreateSandboxRequest(

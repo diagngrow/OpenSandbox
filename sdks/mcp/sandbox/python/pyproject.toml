@@ -42,7 +42,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "mcp[cli]",
+    "mcp[cli]>=1.30.0,<2",
     "opensandbox>=0.1.7,<0.2.0",
 ]
 

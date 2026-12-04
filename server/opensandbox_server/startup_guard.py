@@ -29,7 +29,7 @@ API_KEY_CONFIRM_TIMEOUT_SECONDS = 30
 class _InputResult:
     def __init__(self) -> None:
         self.value: str | None = None
-        self.error: BaseException | None = None
+        self.error: Exception | None = None
 
 
 def _read_with_timeout(prompt: str, input_func, timeout_seconds: int) -> str:
@@ -38,7 +38,10 @@ def _read_with_timeout(prompt: str, input_func, timeout_seconds: int) -> str:
     def _worker() -> None:
         try:
             result.value = input_func(prompt)
-        except BaseException as exc:  # pragma: no cover
+        except Exception as exc:  # pragma: no cover
+            # Forwarded to the calling thread and re-raised there (see below).
+            # SystemExit/KeyboardInterrupt are not caught: they are delivered to the
+            # main thread, not to this daemon reader thread.
             result.error = exc
 
     t = threading.Thread(target=_worker, daemon=True)

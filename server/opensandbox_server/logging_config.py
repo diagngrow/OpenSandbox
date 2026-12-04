@@ -44,6 +44,8 @@ from uvicorn.config import LOGGING_CONFIG as UVICORN_LOGGING_CONFIG
 
 from opensandbox_server.config import LogConfig
 
+_UVICORN_ACCESS_LOGGER = "uvicorn.access"
+
 # %(levelprefix)s: colored, padded label injected by uvicorn's ColorizingFormatter.
 _STDOUT_FMT = "%(levelprefix)s %(asctime)s [%(request_id)s] %(name)s: %(message)s"
 # %(levelname)-8s: plain, left-aligned label (width=8) for the standard Formatter.
@@ -115,9 +117,9 @@ def _apply_file_config(log_config: dict, log_cfg: LogConfig, level: str) -> None
         log_config["loggers"][logger_name]["handlers"] = ["file"]
         log_config["loggers"][logger_name]["propagate"] = False
 
-    log_config["loggers"].setdefault("uvicorn.access", {})
-    log_config["loggers"]["uvicorn.access"]["handlers"] = [access_handler]
-    log_config["loggers"]["uvicorn.access"]["propagate"] = False
+    log_config["loggers"].setdefault(_UVICORN_ACCESS_LOGGER, {})
+    log_config["loggers"][_UVICORN_ACCESS_LOGGER]["handlers"] = [access_handler]
+    log_config["loggers"][_UVICORN_ACCESS_LOGGER]["propagate"] = False
 
     log_config["loggers"]["opensandbox_server"]["level"] = level
 

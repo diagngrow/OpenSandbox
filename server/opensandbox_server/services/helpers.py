@@ -185,6 +185,29 @@ def matches_filter(sandbox: Sandbox, filter_: SandboxFilter) -> bool:
 # ============================================================================
 # Ingress helpers
 # ============================================================================
+def _wildcard_ingress_endpoint(address: str, route_parts: list[str]) -> Endpoint:
+    base = address[2:] if address.startswith("*.") else address
+    return Endpoint(endpoint=f"{'-'.join(route_parts)}.{base}")
+
+
+def _uri_ingress_endpoint(address: str, route_parts: list[str]) -> Endpoint:
+    return Endpoint(endpoint=f"{address}/{'/'.join(route_parts)}")
+
+
+def _header_ingress_endpoint(address: str, route_parts: list[str]) -> Endpoint:
+    return Endpoint(
+        endpoint=address,
+        headers={OPEN_SANDBOX_INGRESS_HEADER: "-".join(route_parts)},
+    )
+
+
+_INGRESS_ENDPOINT_BUILDERS = {
+    GATEWAY_ROUTE_MODE_WILDCARD: _wildcard_ingress_endpoint,
+    GATEWAY_ROUTE_MODE_URI: _uri_ingress_endpoint,
+    GATEWAY_ROUTE_MODE_HEADER: _header_ingress_endpoint,
+}
+
+
 def format_ingress_endpoint(
     ingress_config: Optional[IngressConfig],
     sandbox_id: str,
@@ -206,32 +229,15 @@ def format_ingress_endpoint(
     if gateway_cfg is None:
         return None
 
-    address = gateway_cfg.address
     route_mode = gateway_cfg.route.mode
+    builder = _INGRESS_ENDPOINT_BUILDERS.get(route_mode)
+    if builder is None:
+        raise RuntimeError(f"Unsupported route mode: {route_mode}")
     is_signed = expires_b36 is not None and signature is not None
-
-    if route_mode == GATEWAY_ROUTE_MODE_WILDCARD:
-        base = address[2:] if address.startswith("*.") else address
-        if is_signed:
-            return Endpoint(endpoint=f"{sandbox_id}-{port}-{expires_b36}-{signature}.{base}")
-        return Endpoint(endpoint=f"{sandbox_id}-{port}.{base}")
-
-    if route_mode == GATEWAY_ROUTE_MODE_URI:
-        if is_signed:
-            return Endpoint(endpoint=f"{address}/{sandbox_id}/{port}/{expires_b36}/{signature}")
-        return Endpoint(endpoint=f"{address}/{sandbox_id}/{port}")
-
-    if route_mode == GATEWAY_ROUTE_MODE_HEADER:
-        if is_signed:
-            header_value = f"{sandbox_id}-{port}-{expires_b36}-{signature}"
-        else:
-            header_value = f"{sandbox_id}-{port}"
-        return Endpoint(
-            endpoint=address,
-            headers={OPEN_SANDBOX_INGRESS_HEADER: header_value},
-        )
-
-    raise RuntimeError(f"Unsupported route mode: {route_mode}")
+    route_parts = [sandbox_id, str(port)]
+    if is_signed:
+        route_parts += [str(expires_b36), str(signature)]
+    return builder(gateway_cfg.address, route_parts)
 
 
 __all__ = [

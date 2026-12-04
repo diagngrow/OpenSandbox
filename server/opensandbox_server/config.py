@@ -305,6 +305,36 @@ class GatewayConfig(BaseModel):
     )
 
 
+def _validate_gateway_address(route_mode: str, address_raw: str) -> None:
+    """Validate ingress.gateway.address against the configured route mode."""
+    hostport = address_raw
+    if "://" in address_raw:
+        raise ValueError("ingress.gateway.address must not include a scheme; clients choose http/https.")
+
+    if route_mode == GATEWAY_ROUTE_MODE_WILDCARD:
+        if not _is_wildcard_domain(hostport):
+            raise ValueError(
+                "ingress.gateway.address must be a wildcard domain (e.g., *.example.com) "
+                "when gateway.route.mode is wildcard."
+            )
+        return
+
+    if "*" in hostport:
+        raise ValueError(
+            "ingress.gateway.address must not contain wildcard when gateway.route.mode is not wildcard."
+        )
+    if route_mode == GATEWAY_ROUTE_MODE_HEADER:
+        if not (_is_valid_hostname(hostport) or _is_valid_ip_or_ip_port(hostport)):
+            raise ValueError(
+                "ingress.gateway.address must be a valid hostname, hostname:port, IP, or IP:port "
+                "when gateway.route.mode is header."
+            )
+    elif route_mode == GATEWAY_ROUTE_MODE_URI and not hostport.strip():
+        raise ValueError(
+            "ingress.gateway.address must not be empty when gateway.route.mode is uri."
+        )
+
+
 class IngressConfig(BaseModel):
     """Configuration for exposing sandbox ingress."""
 
@@ -339,34 +369,7 @@ class IngressConfig(BaseModel):
             )
 
         if self.mode == INGRESS_MODE_GATEWAY and self.gateway:
-            route_mode = self.gateway.route.mode
-            address_raw = self.gateway.address
-            hostport = address_raw
-            if "://" in address_raw:
-                raise ValueError("ingress.gateway.address must not include a scheme; clients choose http/https.")
-
-            if route_mode == GATEWAY_ROUTE_MODE_WILDCARD:
-                if not _is_wildcard_domain(hostport):
-                    raise ValueError(
-                        "ingress.gateway.address must be a wildcard domain (e.g., *.example.com) "
-                        "when gateway.route.mode is wildcard."
-                    )
-            else:
-                if "*" in hostport:
-                    raise ValueError(
-                        "ingress.gateway.address must not contain wildcard when gateway.route.mode is not wildcard."
-                    )
-                if route_mode == GATEWAY_ROUTE_MODE_HEADER:
-                    if not (_is_valid_hostname(hostport) or _is_valid_ip_or_ip_port(hostport)):
-                        raise ValueError(
-                            "ingress.gateway.address must be a valid hostname, hostname:port, IP, or IP:port "
-                            "when gateway.route.mode is header."
-                        )
-                elif route_mode == GATEWAY_ROUTE_MODE_URI:
-                    if not hostport.strip():
-                        raise ValueError(
-                            "ingress.gateway.address must not be empty when gateway.route.mode is uri."
-                        )
+            _validate_gateway_address(self.gateway.route.mode, self.gateway.address)
         return self
 
 
@@ -853,28 +856,34 @@ class AppConfig(BaseModel):
     @model_validator(mode="after")
     def validate_runtime_blocks(self) -> "AppConfig":
         if self.runtime.type == "docker":
-            if self.kubernetes is not None:
-                raise ValueError("Kubernetes block must be omitted when runtime.type = 'docker'.")
-            if self.agent_sandbox is not None:
-                raise ValueError("agent_sandbox block must be omitted when runtime.type = 'docker'.")
-            if self.ingress is not None and self.ingress.mode != INGRESS_MODE_DIRECT:
-                raise ValueError("ingress.mode must be 'direct' when runtime.type = 'docker'.")
-            if self.secure_runtime is not None and self.secure_runtime.type == "firecracker":
-                raise ValueError( "secure_runtime.type 'firecracker' is only compatible with runtime.type='kubernetes'.")
+            self._validate_docker_runtime_blocks()
         elif self.runtime.type == "kubernetes":
-            if self.kubernetes is None:
-                self.kubernetes = KubernetesRuntimeConfig()
-            provider_type = (self.kubernetes.workload_provider or "").lower()
-            if provider_type == "agent-sandbox":
-                if self.agent_sandbox is None:
-                    self.agent_sandbox = AgentSandboxRuntimeConfig()
-            elif self.agent_sandbox is not None:
-                raise ValueError(
-                    "agent_sandbox block requires kubernetes.workload_provider = 'agent-sandbox'."
-                )
+            self._apply_kubernetes_runtime_blocks()
         else:
             raise ValueError(f"Unsupported runtime type '{self.runtime.type}'.")
         return self
+
+    def _validate_docker_runtime_blocks(self) -> None:
+        if self.kubernetes is not None:
+            raise ValueError("Kubernetes block must be omitted when runtime.type = 'docker'.")
+        if self.agent_sandbox is not None:
+            raise ValueError("agent_sandbox block must be omitted when runtime.type = 'docker'.")
+        if self.ingress is not None and self.ingress.mode != INGRESS_MODE_DIRECT:
+            raise ValueError("ingress.mode must be 'direct' when runtime.type = 'docker'.")
+        if self.secure_runtime is not None and self.secure_runtime.type == "firecracker":
+            raise ValueError( "secure_runtime.type 'firecracker' is only compatible with runtime.type='kubernetes'.")
+
+    def _apply_kubernetes_runtime_blocks(self) -> None:
+        if self.kubernetes is None:
+            self.kubernetes = KubernetesRuntimeConfig()
+        provider_type = (self.kubernetes.workload_provider or "").lower()
+        if provider_type == "agent-sandbox":
+            if self.agent_sandbox is None:
+                self.agent_sandbox = AgentSandboxRuntimeConfig()
+        elif self.agent_sandbox is not None:
+            raise ValueError(
+                "agent_sandbox block requires kubernetes.workload_provider = 'agent-sandbox'."
+            )
 
 
 _config: AppConfig | None = None

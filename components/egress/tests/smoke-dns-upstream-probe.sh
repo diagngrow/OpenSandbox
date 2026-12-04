@@ -51,6 +51,7 @@ docker build -t "${IMG}" -f "${REPO_ROOT}/components/egress/Dockerfile" "${REPO_
 
 info "Starting ${containerName} (dead upstream 127.0.0.1:${DEAD_PORT} then ${GOOD_DNS}:53)"
 docker run -d --name "${containerName}" \
+  --user 0 \
   --cap-add=NET_ADMIN \
   --sysctl net.ipv6.conf.all.disable_ipv6=1 \
   --sysctl net.ipv6.conf.default.disable_ipv6=1 \

@@ -218,6 +218,7 @@ run_phase() {
   cleanup
   mkdir -p "${LOG_HOST_DIR}"
   docker run -d --name "${CONTAINER_NAME}" \
+    --user 0 \
     --cap-add=NET_ADMIN \
     --sysctl net.ipv6.conf.all.disable_ipv6=1 \
     --sysctl net.ipv6.conf.default.disable_ipv6=1 \

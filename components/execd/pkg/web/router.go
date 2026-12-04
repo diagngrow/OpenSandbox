@@ -52,7 +52,9 @@ func NewRouter(accessToken string) *gin.Engine {
 		directories.DELETE("", withFilesystem(func(c *controller.FilesystemController) { c.RemoveDirs() }))
 	}
 
-	code := r.Group("/code")
+	// Code, session and command endpoints take small JSON bodies; cap them so a
+	// single request cannot make execd buffer an arbitrarily large payload.
+	code := r.Group("/code", limitRequestBody(maxExecRequestBodyBytes))
 	{
 		code.POST("", withCode(func(c *controller.CodeInterpretingController) { c.RunCode() }))
 		code.DELETE("", withCode(func(c *controller.CodeInterpretingController) { c.InterruptCode() }))
@@ -63,14 +65,14 @@ func NewRouter(accessToken string) *gin.Engine {
 		code.GET("/contexts/:contextId", withCode(func(c *controller.CodeInterpretingController) { c.GetContext() }))
 	}
 
-	session := r.Group("/session")
+	session := r.Group("/session", limitRequestBody(maxExecRequestBodyBytes))
 	{
 		session.POST("", withCode(func(c *controller.CodeInterpretingController) { c.CreateSession() }))
 		session.POST("/:sessionId/run", withCode(func(c *controller.CodeInterpretingController) { c.RunInSession() }))
 		session.DELETE("/:sessionId", withCode(func(c *controller.CodeInterpretingController) { c.DeleteSession() }))
 	}
 
-	command := r.Group("/command")
+	command := r.Group("/command", limitRequestBody(maxExecRequestBodyBytes))
 	{
 		command.POST("", withCode(func(c *controller.CodeInterpretingController) { c.RunCommand() }))
 		command.DELETE("", withCode(func(c *controller.CodeInterpretingController) { c.InterruptCommand() }))
@@ -116,6 +118,26 @@ func withMetric(fn func(*controller.MetricController)) gin.HandlerFunc {
 func withPTY(fn func(*controller.PTYController)) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		fn(controller.NewPTYController(ctx))
+	}
+}
+
+// maxExecRequestBodyBytes bounds the JSON body of code/session/command requests.
+const maxExecRequestBodyBytes int64 = 4 << 20 // 4 MiB
+
+// limitRequestBody rejects bodies larger than maxBytes with 413 and caps reads
+// from the body, so oversized chunked requests are cut off as well.
+func limitRequestBody(maxBytes int64) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		if ctx.Request.ContentLength > maxBytes {
+			ctx.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, map[string]any{
+				"error": "request body too large",
+			})
+			return
+		}
+		if ctx.Request.Body != nil {
+			ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxBytes)
+		}
+		ctx.Next()
 	}
 }
 

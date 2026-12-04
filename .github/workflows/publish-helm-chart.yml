@@ -15,10 +15,14 @@ on:
       app_version:
         description: 'App version (without v prefix, e.g., 0.1.0)'
         required: true
+        type: string
         default: '0.1.0'
   push:
     tags:
       - 'helm/**'  # Format: helm/<component>/<app_version>, e.g., helm/opensandbox-controller/0.1.0
+
+permissions:
+  contents: read
 
 jobs:
   publish:
@@ -37,35 +41,48 @@ jobs:
           git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
 
       - name: Install Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: 'latest'
 
       - name: Parse tag and set variables
         id: parse_tag
+        env:
+          INPUT_COMPONENT: ${{ inputs.component }}
+          INPUT_APP_VERSION: ${{ inputs.app_version }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/helm/* ]]; then
-            TAG_PATH="${{ github.ref }}"
+          if [[ "$GITHUB_REF" == refs/tags/helm/* ]]; then
+            TAG_PATH="$GITHUB_REF"
             TAG_PATH="${TAG_PATH#refs/tags/}"
-            
+
             COMPONENT=$(echo "$TAG_PATH" | cut -d'/' -f2)
             VERSION=$(echo "$TAG_PATH" | cut -d'/' -f3)
-            
+
             # Remove 'v' prefix if present
             VERSION=${VERSION#v}
-            
-            echo "component=$COMPONENT" >> $GITHUB_OUTPUT
-            echo "app_version=$VERSION" >> $GITHUB_OUTPUT
           else
-            echo "component=${{ inputs.component }}" >> $GITHUB_OUTPUT
-            echo "app_version=${{ inputs.app_version }}" >> $GITHUB_OUTPUT
+            COMPONENT="$INPUT_COMPONENT"
+            VERSION="$INPUT_APP_VERSION"
           fi
+
+          # Validate untrusted values before exposing them to later steps
+          case "$COMPONENT" in
+            opensandbox-controller|opensandbox-server|opensandbox) ;;
+            *) echo "Error: Unknown component: $COMPONENT" >&2; exit 1 ;;
+          esac
+          if [[ ! "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+            echo "Error: Invalid app version: $VERSION" >&2
+            exit 1
+          fi
+
+          echo "component=$COMPONENT" >> "$GITHUB_OUTPUT"
+          echo "app_version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set chart path
         id: chart_path
+        env:
+          COMPONENT: ${{ steps.parse_tag.outputs.component }}
         run: |
-          COMPONENT="${{ steps.parse_tag.outputs.component }}"
-          
           if [ "$COMPONENT" == "opensandbox-controller" ]; then
             CHART_PATH="kubernetes/charts/opensandbox-controller"
           elif [ "$COMPONENT" == "opensandbox-server" ]; then
@@ -76,47 +93,51 @@ jobs:
             echo "Error: Unknown component: $COMPONENT"
             exit 1
           fi
-          
-          echo "path=$CHART_PATH" >> $GITHUB_OUTPUT
+
+          echo "path=$CHART_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Get chart version from Chart.yaml
         id: chart_version
+        env:
+          CHART_PATH: ${{ steps.chart_path.outputs.path }}
         run: |
-          CHART_PATH="${{ steps.chart_path.outputs.path }}"
-          CHART_VERSION=$(grep '^version:' $CHART_PATH/Chart.yaml | awk '{print $2}')
-          echo "version=$CHART_VERSION" >> $GITHUB_OUTPUT
+          CHART_VERSION=$(grep '^version:' "$CHART_PATH/Chart.yaml" | awk '{print $2}')
+          echo "version=$CHART_VERSION" >> "$GITHUB_OUTPUT"
           echo "Chart version: $CHART_VERSION"
 
       - name: Update Chart.yaml with app version
+        env:
+          APP_VERSION: ${{ steps.parse_tag.outputs.app_version }}
+          CHART_PATH: ${{ steps.chart_path.outputs.path }}
         run: |
-          APP_VERSION="${{ steps.parse_tag.outputs.app_version }}"
-          CHART_PATH="${{ steps.chart_path.outputs.path }}"
-          
           # Only update appVersion, keep chart version as-is in Chart.yaml
-          sed -i "s/^appVersion:.*/appVersion: \"$APP_VERSION\"/" $CHART_PATH/Chart.yaml
-          
+          sed -i "s/^appVersion:.*/appVersion: \"$APP_VERSION\"/" "$CHART_PATH/Chart.yaml"
+
           echo "Updated Chart.yaml:"
-          cat $CHART_PATH/Chart.yaml
+          cat "$CHART_PATH/Chart.yaml"
 
       - name: Build dependencies (for opensandbox all-in-one chart)
         if: ${{ steps.parse_tag.outputs.component == 'opensandbox' }}
+        env:
+          CHART_PATH: ${{ steps.chart_path.outputs.path }}
         run: |
-          CHART_PATH="${{ steps.chart_path.outputs.path }}"
           echo "Building dependencies for all-in-one chart..."
-          helm dependency build $CHART_PATH
+          helm dependency build "$CHART_PATH"
 
       - name: Lint Helm chart
+        env:
+          CHART_PATH: ${{ steps.chart_path.outputs.path }}
         run: |
-          CHART_PATH="${{ steps.chart_path.outputs.path }}"
-          helm lint $CHART_PATH
+          helm lint "$CHART_PATH"
 
       - name: Package Helm chart
+        env:
+          CHART_PATH: ${{ steps.chart_path.outputs.path }}
         run: |
-          CHART_PATH="${{ steps.chart_path.outputs.path }}"
-          helm package $CHART_PATH
+          helm package "$CHART_PATH"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           tag_name: helm/${{ steps.parse_tag.outputs.component }}/${{ steps.parse_tag.outputs.app_version }}
           name: Helm Chart ${{ steps.parse_tag.outputs.component }} ${{ steps.chart_version.outputs.version }} (App v${{ steps.parse_tag.outputs.app_version }})

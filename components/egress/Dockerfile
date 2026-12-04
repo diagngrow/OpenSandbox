@@ -60,8 +60,9 @@ FROM debian:12.15-slim
 # iptables is needed for DNS REDIRECT; ca-certificates for TLS to upstream resolvers.
 # Packages are pinned to their Debian 12 (bookworm) upstream version; the trailing
 # wildcard still lets the build pick up Debian security revisions of that version.
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
         iptables=1.8.9-* \
         iproute2=6.1.0-* \
         nftables=1.0.6-* \
@@ -83,6 +84,7 @@ RUN apt-get update \
         lsof=4.95.0-* \
         python3=3.11.2-* \
         python3-pip=23.0.1+dfsg-* \
+    && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
 # Python mitmproxy (transparent mode): mitmdump runs as user mitmproxy; iptables skips this uid.

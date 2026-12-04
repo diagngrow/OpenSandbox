@@ -27,7 +27,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends locales='2.35-*' \
     && locale-gen en_US.UTF-8 \
     && update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en_US:en \
-    && apt-get install -y \
+    && apt-get install -y --no-install-recommends \
         python3='3.10.6-*' \
         python3-pip='22.0.2+dfsg-*' \
         python3-websockify='0.10.0+dfsg1-*' \
@@ -41,7 +41,6 @@ RUN apt-get update \
         fonts-dejavu-core='2.37-*' \
         net-tools='1.60+git20181103.0eebece-*' \
         ca-certificates='20261130ubuntu0.22.04*' \
-        --no-install-recommends \
     && sed -i 's/DEFAULT_LOCALE = null;/DEFAULT_LOCALE = "en";/' /usr/share/novnc/app/localization.js \
     && rm -rf /var/lib/apt/lists/*
 

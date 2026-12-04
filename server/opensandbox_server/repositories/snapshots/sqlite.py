@@ -35,15 +35,16 @@ from opensandbox_server.services.snapshot_repository import (
 
 SQLITE_BUSY_TIMEOUT_MS = 5000
 
-_SNAPSHOT_FILTER_SQL = """
+# Fully static SQL literals (no string building): every filter value is bound as
+# a parameter. Keep the WHERE clauses of both queries identical.
+_COUNT_SNAPSHOTS_SQL = """
+    SELECT COUNT(*)
+    FROM snapshots
     WHERE (? IS NULL OR source_sandbox_id = ?)
       AND (? IS NULL OR state IN (SELECT value FROM json_each(?)))
 """
 
-_COUNT_SNAPSHOTS_SQL = "SELECT COUNT(*) FROM snapshots" + _SNAPSHOT_FILTER_SQL
-
-_LIST_SNAPSHOTS_SQL = (
-    """
+_LIST_SNAPSHOTS_SQL = """
     SELECT
         id,
         source_sandbox_id,
@@ -57,13 +58,11 @@ _LIST_SNAPSHOTS_SQL = (
         created_at,
         updated_at
     FROM snapshots
-    """
-    + _SNAPSHOT_FILTER_SQL
-    + """
+    WHERE (? IS NULL OR source_sandbox_id = ?)
+      AND (? IS NULL OR state IN (SELECT value FROM json_each(?)))
     ORDER BY created_at DESC, id DESC
     LIMIT ? OFFSET ?
-    """
-)
+"""
 
 
 class SQLiteSnapshotRepository:

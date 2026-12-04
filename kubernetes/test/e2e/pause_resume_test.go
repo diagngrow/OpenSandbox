@@ -32,7 +32,8 @@ import (
 
 const (
 	pauseResumeNamespace = "default"
-	registryServiceAddr  = "docker-registry.default.svc.cluster.local:5000"
+	registryNamespace    = "opensandbox-e2e-registry"
+	registryServiceAddr  = "docker-registry.opensandbox-e2e-registry.svc.cluster.local:5000"
 	registryUsername     = "testuser"
 	registryPassword     = "testpass"
 )
@@ -61,7 +62,7 @@ var _ = Describe("PauseResume", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs")
 
 		By("deploying the controller-manager")
-		cmd = exec.Command("kubectl", "apply", "-k", "config/default")
+		cmd = exec.Command("kubectl", "apply", "-k", "config/e2e")
 		_, err = utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred(), "Failed to deploy the controller-manager")
 
@@ -74,8 +75,15 @@ var _ = Describe("PauseResume", Ordered, func() {
 			g.Expect(output).To(Equal("Running"))
 		}, 2*time.Minute).Should(Succeed())
 
+		By("creating registry namespace")
+		cmd = exec.Command("kubectl", "create", "ns", registryNamespace)
+		_, err = utils.Run(cmd)
+		if err != nil {
+			Expect(err.Error()).To(ContainSubstring("AlreadyExists"))
+		}
+
 		By("creating registry authentication secrets")
-		err = createHtpasswdSecret(pauseResumeNamespace)
+		err = createHtpasswdSecret(registryNamespace)
 		Expect(err).NotTo(HaveOccurred())
 
 		err = createDockerRegistrySecrets(pauseResumeNamespace)
@@ -97,7 +105,7 @@ var _ = Describe("PauseResume", Ordered, func() {
 		By("waiting for registry to be ready")
 		Eventually(func(g Gomega) {
 			cmd := exec.Command("kubectl", "get", "deployment", "docker-registry",
-				"-n", pauseResumeNamespace, "-o", "jsonpath={.status.availableReplicas}")
+				"-n", registryNamespace, "-o", "jsonpath={.status.availableReplicas}")
 			output, err := utils.Run(cmd)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(output).To(Equal("1"))
@@ -106,13 +114,11 @@ var _ = Describe("PauseResume", Ordered, func() {
 
 	AfterAll(func() {
 		By("cleaning up Docker Registry")
-		cmd := exec.Command("kubectl", "delete", "deployment", "docker-registry", "-n", pauseResumeNamespace, "--ignore-not-found=true")
-		utils.Run(cmd)
-		cmd = exec.Command("kubectl", "delete", "service", "docker-registry", "-n", pauseResumeNamespace, "--ignore-not-found=true")
+		cmd := exec.Command("kubectl", "delete", "ns", registryNamespace, "--ignore-not-found=true", "--wait=false")
 		utils.Run(cmd)
 
 		By("cleaning up secrets")
-		for _, secret := range []string{"registry-auth", "registry-snapshot-push-secret", "registry-pull-secret"} {
+		for _, secret := range []string{"registry-snapshot-push-secret", "registry-pull-secret"} {
 			cmd = exec.Command("kubectl", "delete", "secret", secret, "-n", pauseResumeNamespace, "--ignore-not-found=true")
 			utils.Run(cmd)
 		}
@@ -126,7 +132,7 @@ var _ = Describe("PauseResume", Ordered, func() {
 		utils.Run(cmd)
 
 		By("undeploying the controller-manager")
-		cmd = exec.Command("kubectl", "delete", "-k", "config/default", "--ignore-not-found=true")
+		cmd = exec.Command("kubectl", "delete", "-k", "config/e2e", "--ignore-not-found=true")
 		utils.Run(cmd)
 
 		By("uninstalling CRDs")
@@ -826,7 +832,7 @@ var _ = Describe("PauseResume", Ordered, func() {
 			By("patching registry push secret to invalid value (invalid docker config)")
 			// Create an invalid docker config JSON (base64 encoded)
 			invalidAuth := base64.StdEncoding.EncodeToString([]byte("invalid:wrong"))
-			invalidConfig := fmt.Sprintf(`{"auths":{"docker-registry.default.svc.cluster.local:5000":{"username":"invalid","password":"wrong","auth":"%s"}}}`, invalidAuth)
+			invalidConfig := fmt.Sprintf(`{"auths":{"docker-registry.opensandbox-e2e-registry.svc.cluster.local:5000":{"username":"invalid","password":"wrong","auth":"%s"}}}`, invalidAuth)
 			encoded := base64.StdEncoding.EncodeToString([]byte(invalidConfig))
 			patchData := fmt.Sprintf(`{"data":{".dockerconfigjson":"%s"}}`, encoded)
 			cmd = exec.Command("kubectl", "patch", "secret", "registry-snapshot-push-secret", "-n", pauseResumeNamespace,
@@ -1005,7 +1011,7 @@ var _ = Describe("PauseResume", Ordered, func() {
 
 			By("patching registry push secret to invalid value (invalid docker config)")
 			invalidAuth := base64.StdEncoding.EncodeToString([]byte("invalid:wrong"))
-			invalidConfig := fmt.Sprintf(`{"auths":{"docker-registry.default.svc.cluster.local:5000":{"username":"invalid","password":"wrong","auth":"%s"}}}`, invalidAuth)
+			invalidConfig := fmt.Sprintf(`{"auths":{"docker-registry.opensandbox-e2e-registry.svc.cluster.local:5000":{"username":"invalid","password":"wrong","auth":"%s"}}}`, invalidAuth)
 			encoded := base64.StdEncoding.EncodeToString([]byte(invalidConfig))
 			patchData := fmt.Sprintf(`{"data":{".dockerconfigjson":"%s"}}`, encoded)
 			cmd = exec.Command("kubectl", "patch", "secret", "registry-snapshot-push-secret", "-n", pauseResumeNamespace,

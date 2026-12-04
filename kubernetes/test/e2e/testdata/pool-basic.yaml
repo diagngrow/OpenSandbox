@@ -5,6 +5,10 @@ metadata:
   namespace: {{.Namespace}}
 spec:
   template:
+    metadata:
+      annotations:
+        # AppArmor runtime/default: requires AppArmor on the nodes (enabled on the CI Ubuntu runners).
+        container.apparmor.security.beta.kubernetes.io/sandbox-container: runtime/default
     spec:
       automountServiceAccountToken: false
       securityContext:

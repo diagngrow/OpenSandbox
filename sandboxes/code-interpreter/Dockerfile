@@ -19,9 +19,13 @@ FROM opensandbox/code-interpreter-base:v1.2.0
 ARG TARGETARCH
 # Prebuilt binary from https://github.com/AkihiroSuda/clone3-workaround/releases/tag/v1.0.0 (amd64 only).
 # The binary is linked against libseccomp (runtime package libseccomp2 on Ubuntu).
+# libseccomp2 is installed on every arch (it is a tiny runtime library, already part of most Ubuntu images).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libseccomp2='2.5.5-*' \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
     if [ "${TARGETARCH}" = "amd64" ]; then \
-        apt-get update && apt-get install -y --no-install-recommends libseccomp2='2.5.5-*' && rm -rf /var/lib/apt/lists/*; \
         curl -fsSL -o /usr/local/bin/clone3-workaround \
             https://github.com/AkihiroSuda/clone3-workaround/releases/download/v1.0.0/clone3-workaround.x86_64; \
         chmod 755 /usr/local/bin/clone3-workaround; \
@@ -59,7 +63,8 @@ RUN set -euo pipefail \
         && . /opt/opensandbox/code-interpreter-env.sh node $version \
         && node --version \
         && npm --version \
-        && npm install -g tslab@1.0.22; \
+        && npm install -g --save-exact tslab@1.0.22 \
+        || exit 1; \
     done \
     && echo "Setting up tslab kernel done"
 

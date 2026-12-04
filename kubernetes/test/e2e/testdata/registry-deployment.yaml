@@ -1,10 +1,17 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opensandbox-e2e-registry
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: docker-registry
-  # The pause/resume e2e suite runs its sandboxes, secrets and registry in "default"
-  # (see pauseResumeNamespace / registryServiceAddr in test/e2e/pause_resume_test.go).
-  namespace: default
+  # The registry runs in its own namespace, isolated from the sandboxes in "default"
+  # (see registryNamespace / registryServiceAddr in test/e2e/pause_resume_test.go).
+  namespace: opensandbox-e2e-registry
 spec:
   replicas: 1
   selector:
@@ -12,6 +19,9 @@ spec:
       app: docker-registry
   template:
     metadata:
+      annotations:
+        # AppArmor runtime/default: requires AppArmor on the nodes (enabled on the CI Ubuntu runners).
+        container.apparmor.security.beta.kubernetes.io/registry: runtime/default
       labels:
         app: docker-registry
     spec:
@@ -86,9 +96,9 @@ apiVersion: v1
 kind: Service
 metadata:
   name: docker-registry
-  namespace: default
+  namespace: opensandbox-e2e-registry
 spec:
-  # In-cluster access only (docker-registry.default.svc.cluster.local:5000);
+  # In-cluster access only (docker-registry.opensandbox-e2e-registry.svc.cluster.local:5000);
   # no node port is exposed.
   type: ClusterIP
   ports:
@@ -97,14 +107,12 @@ spec:
   selector:
     app: docker-registry
 ---
-# Bounds resource consumption in the namespace used by the e2e suite. Values are
-# generous on purpose: pods created by the controller (e.g. snapshot commit Jobs)
-# do not set resources and receive the LimitRange defaults below.
+# Bounds resource consumption in the registry namespace.
 apiVersion: v1
 kind: LimitRange
 metadata:
   name: e2e-default-limits
-  namespace: default
+  namespace: opensandbox-e2e-registry
 spec:
   limits:
   - type: Container
@@ -119,7 +127,7 @@ apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: e2e-default-quota
-  namespace: default
+  namespace: opensandbox-e2e-registry
 spec:
   hard:
     pods: "500"
@@ -127,3 +135,22 @@ spec:
     requests.memory: 128Gi
     limits.cpu: "1000"
     limits.memory: 2000Gi
+---
+# Only the registry port is reachable; all other ingress to registry pods is denied.
+# The source is left open because image pushes/pulls come from commit Jobs in other
+# namespaces and from the nodes' container runtime (host network).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: docker-registry
+  namespace: opensandbox-e2e-registry
+spec:
+  podSelector:
+    matchLabels:
+      app: docker-registry
+  policyTypes:
+  - Ingress
+  ingress:
+  - ports:
+    - protocol: TCP
+      port: 5000

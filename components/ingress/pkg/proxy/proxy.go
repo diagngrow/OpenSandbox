@@ -83,6 +83,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.URL.Path = host.requestURI
 	}
 
+	// Remember the public Host before rewriting it, for WebSocket origin checks.
+	r = withOriginalHost(r)
 	r.Host = targetHost
 	r.URL.Host = targetHost
 	r.Header.Del(SandboxIngress)

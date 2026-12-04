@@ -15,9 +15,11 @@
 package proxy
 
 import (
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 )
 
 type HTTPProxy struct{}
@@ -44,16 +46,41 @@ func (hp *HTTPProxy) newReverseProxy(targetHost string) (*httputil.ReverseProxy,
 		return nil, err
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(url)
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = url.Scheme
-		req.URL.Host = url.Host
-		req.Host = url.Host
-		req.Header.Del(SandboxIngress)
+	// Use Rewrite (not Director): ReverseProxy sanitises hop-by-hop and
+	// X-Forwarded-* headers before Rewrite runs, so the headers set here are
+	// never dropped afterwards.
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = url.Scheme
+			pr.Out.URL.Host = url.Host
+			pr.Out.Host = url.Host
+			pr.Out.Header.Del(SandboxIngress)
+			setForwardedHeaders(pr)
+		},
 	}
 	proxy.ModifyResponse = func(response *http.Response) error {
 		response.Header.Add(ReverseProxyServerPowerBy, "OpenSandbox-ingress")
 		return nil
 	}
 	return proxy, nil
+}
+
+// setForwardedHeaders keeps the forwarding semantics of the former
+// Director-based proxy: the peer address is appended to any incoming
+// X-Forwarded-For chain, and client supplied X-Forwarded-Host/-Proto and
+// Forwarded headers are passed through unchanged.
+func setForwardedHeaders(pr *httputil.ProxyRequest) {
+	if clientIP, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+		if prior := pr.In.Header.Values(XForwardedFor); len(prior) > 0 {
+			clientIP = strings.Join(prior, ", ") + ", " + clientIP
+		}
+		pr.Out.Header.Set(XForwardedFor, clientIP)
+	} else if prior := pr.In.Header.Values(XForwardedFor); len(prior) > 0 {
+		pr.Out.Header[XForwardedFor] = prior
+	}
+	for _, h := range []string{XForwardedHost, XForwardedProto, Forwarded} {
+		if v := pr.In.Header.Values(h); len(v) > 0 {
+			pr.Out.Header[h] = v
+		}
+	}
 }

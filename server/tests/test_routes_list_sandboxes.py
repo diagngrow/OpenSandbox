@@ -207,3 +207,18 @@ def test_list_sandboxes_requires_api_key(client: TestClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["code"] == "MISSING_API_KEY"
+
+
+def test_list_sandboxes_rejects_too_many_state_filters(
+    client: TestClient,
+    auth_headers: dict,
+) -> None:
+    from opensandbox_server.api.schema import MAX_STATE_FILTERS
+
+    response = client.get(
+        "/v1/sandboxes",
+        params=[("state", "Running")] * (MAX_STATE_FILTERS + 1),
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422

@@ -640,3 +640,17 @@ func TestRetry_CustomRetryableStatusCodes(t *testing.T) {
 
 // suppress unused import warning
 var _ = json.Marshal
+
+func TestJitterFloat64Range(t *testing.T) {
+	seen := map[float64]struct{}{}
+	for i := 0; i < 1000; i++ {
+		v := jitterFloat64()
+		if v < 0 || v >= 1 {
+			t.Fatalf("jitterFloat64 out of range: %v", v)
+		}
+		seen[v] = struct{}{}
+	}
+	if len(seen) < 900 {
+		t.Fatalf("jitterFloat64 produced too few distinct values: %d", len(seen))
+	}
+}

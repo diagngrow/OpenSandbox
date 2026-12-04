@@ -7,7 +7,44 @@ spec:
   replicas: {{.Replicas}}
   template:
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: sandbox-container
         image: {{.SandboxImage}}
         command: ["sleep", "3600"]
+        # The pause/resume e2e writes /tmp/pause-marker into the container rootfs and
+        # expects it in the committed snapshot, so the root filesystem stays writable.
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+        readinessProbe:
+          exec:
+            command: ["true"]
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command: ["true"]
+          periodSeconds: 30

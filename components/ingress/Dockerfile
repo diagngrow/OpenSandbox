@@ -59,8 +59,24 @@ RUN if [ -n "${CC}" ]; then export CC; fi; \
               -X 'github.com/alibaba/opensandbox/internal/version.GitCommit=${GIT_COMMIT}'" \
     -o /build/ingress ./main.go
 
-FROM alpine:latest
+FROM alpine:3.25
+
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+# Dedicated unprivileged runtime user (UID/GID >= 10000); ingress listens on an
+# unprivileged port (default 28888) and only talks to the Kubernetes API.
+RUN addgroup -S -g "${APP_GID}" ingress \
+    && adduser -S -D -H -u "${APP_UID}" -G ingress -s /sbin/nologin ingress
+
+WORKDIR /
 
 COPY --from=builder /build/ingress .
+
+USER ingress:ingress
+
+# Busybox wget is part of the alpine base image. Adjust the port if --port is overridden.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:28888/status.ok"]
 
 ENTRYPOINT ["./ingress"]

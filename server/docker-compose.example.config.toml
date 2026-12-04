@@ -1,0 +1,41 @@
+# OpenSandbox server configuration used by docker-compose.example.yaml.
+# Mounted read-only at /etc/opensandbox/config.toml (the container root filesystem is read-only).
+
+[server]
+host = "0.0.0.0"
+port = 8090
+# Required: the server refuses to start without an API key in non-interactive mode.
+# Generate one (e.g. `openssl rand -hex 32`) and keep it out of version control.
+# api_key = "<your-api-key>"
+
+[log]
+level = "INFO"
+
+[runtime]
+type = "docker"
+# execd_image = "opensandbox/execd:v1.0.14"
+execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:v1.0.14"
+
+[egress]
+image = "opensandbox/egress:v1.0.10"
+# image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:v1.0.10"
+
+[docker]
+network_mode = "bridge"
+# When server runs in a container, set host_ip to the host's IP or hostname so bridge-mode endpoints are reachable (e.g. host.docker.internal or the host LAN IP).
+# It's required when server deployed with docker container under host.
+host_ip = "host.docker.internal"
+drop_capabilities = ["AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG"]
+no_new_privileges = true
+# TODO: For production environments, it is recommended to set this to '4096' or higher to avoid
+# "can't start new thread" errors when multiple sandboxes are running concurrently.
+# See: https://github.com/alibaba/OpenSandbox/issues/447
+pids_limit = 4096
+
+[ingress]
+mode = "direct"
+
+[store]
+type = "sqlite"
+# Persisted on the "opensandbox-data" named volume (the root filesystem is read-only).
+path = "/var/lib/opensandbox/opensandbox.db"

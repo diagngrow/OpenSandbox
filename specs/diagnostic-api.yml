@@ -322,6 +322,7 @@ components:
             reported through `warnings` when available.
         warnings:
           type: array
+          maxItems: 100
           description: Non-fatal warnings about payload completeness or availability.
           items:
             type: string

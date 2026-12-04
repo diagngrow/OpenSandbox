@@ -40,14 +40,17 @@ def prep_execd_init_for_egress(exec_install_script: str) -> tuple[str, Dict[str,
     ``build_security_context_from_dict`` in ``security_context``).
 
     Returns:
-        ``(prefixed_shell_script, {"privileged": True})``
+        ``(prefixed_shell_script, {"privileged": True, "runAsUser": 0})``
+
+    ``runAsUser: 0`` is explicit because the execd image defaults to a non-root
+    user, while writing ``/proc/sys`` requires root.
     """
     script = (
         "set -e; "
         "echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6 && "
         f"{exec_install_script}"
     )
-    return script, {"privileged": True}
+    return script, {"privileged": True, "runAsUser": 0}
 
 
 def build_security_context_for_sandbox_container(

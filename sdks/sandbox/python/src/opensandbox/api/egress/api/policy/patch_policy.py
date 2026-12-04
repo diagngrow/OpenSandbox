@@ -100,7 +100,8 @@ def sync_detailed(
     - If multiple incoming rules refer to the same `target`, the first one wins.
 
     Args:
-        body (list[NetworkRule]):
+        body (list[NetworkRule]): Egress rules to merge. The sidecar rejects policies exceeding
+            its configured rule limit (`OPENSANDBOX_EGRESS_MAX_RULES`, default 4096).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -136,7 +137,8 @@ def sync(
     - If multiple incoming rules refer to the same `target`, the first one wins.
 
     Args:
-        body (list[NetworkRule]):
+        body (list[NetworkRule]): Egress rules to merge. The sidecar rejects policies exceeding
+            its configured rule limit (`OPENSANDBOX_EGRESS_MAX_RULES`, default 4096).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -167,7 +169,8 @@ async def asyncio_detailed(
     - If multiple incoming rules refer to the same `target`, the first one wins.
 
     Args:
-        body (list[NetworkRule]):
+        body (list[NetworkRule]): Egress rules to merge. The sidecar rejects policies exceeding
+            its configured rule limit (`OPENSANDBOX_EGRESS_MAX_RULES`, default 4096).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -201,7 +204,8 @@ async def asyncio(
     - If multiple incoming rules refer to the same `target`, the first one wins.
 
     Args:
-        body (list[NetworkRule]):
+        body (list[NetworkRule]): Egress rules to merge. The sidecar rejects policies exceeding
+            its configured rule limit (`OPENSANDBOX_EGRESS_MAX_RULES`, default 4096).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

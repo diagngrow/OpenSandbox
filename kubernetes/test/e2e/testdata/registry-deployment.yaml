@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: docker-registry
+  # The pause/resume e2e suite runs its sandboxes, secrets and registry in "default"
+  # (see pauseResumeNamespace / registryServiceAddr in test/e2e/pause_resume_test.go).
   namespace: default
 spec:
   replicas: 1
@@ -13,9 +15,18 @@ spec:
       labels:
         app: docker-registry
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: registry
-        image: registry:2
+        image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        imagePullPolicy: Always
         ports:
         - containerPort: 5000
         env:
@@ -25,16 +36,50 @@ spec:
           value: "Registry Realm"
         - name: REGISTRY_AUTH_HTPASSWD_PATH
           value: /auth/htpasswd
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        readinessProbe:
+          tcpSocket:
+            port: 5000
+          initialDelaySeconds: 2
+          periodSeconds: 5
+        livenessProbe:
+          tcpSocket:
+            port: 5000
+          initialDelaySeconds: 10
+          periodSeconds: 20
         volumeMounts:
         - name: auth
           mountPath: /auth
+          readOnly: true
         - name: data
           mountPath: /var/lib/registry
+        - name: tmp
+          mountPath: /tmp
       volumes:
       - name: auth
         secret:
           secretName: registry-auth
       - name: data
+        emptyDir: {}
+      - name: tmp
         emptyDir: {}
 ---
 apiVersion: v1
@@ -43,10 +88,42 @@ metadata:
   name: docker-registry
   namespace: default
 spec:
-  type: NodePort
+  # In-cluster access only (docker-registry.default.svc.cluster.local:5000);
+  # no node port is exposed.
+  type: ClusterIP
   ports:
   - port: 5000
     targetPort: 5000
-    nodePort: 30500
   selector:
     app: docker-registry
+---
+# Bounds resource consumption in the namespace used by the e2e suite. Values are
+# generous on purpose: pods created by the controller (e.g. snapshot commit Jobs)
+# do not set resources and receive the LimitRange defaults below.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: e2e-default-limits
+  namespace: default
+spec:
+  limits:
+  - type: Container
+    default:
+      cpu: "2"
+      memory: 2Gi
+    defaultRequest:
+      cpu: 10m
+      memory: 32Mi
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: e2e-default-quota
+  namespace: default
+spec:
+  hard:
+    pods: "500"
+    requests.cpu: "64"
+    requests.memory: 128Gi
+    limits.cpu: "1000"
+    limits.memory: 2000Gi

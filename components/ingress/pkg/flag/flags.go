@@ -34,4 +34,12 @@ var (
 	RenewIntentMinIntervalSec int
 
 	SecureAccessKeys string
+
+	// TLSCertFile and TLSKeyFile enable HTTPS on the listener when both are set.
+	TLSCertFile string
+	TLSKeyFile  string
+
+	// WebSocketAllowedOrigins is a comma-separated list of extra browser origins
+	// allowed to open WebSocket connections ("*" allows any origin).
+	WebSocketAllowedOrigins string
 )

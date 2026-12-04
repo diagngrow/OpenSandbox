@@ -45,7 +45,9 @@ def check_openclaw(sbx: SandboxSync, port: int = DEFAULT_PORT) -> bool:
     try:
         endpoint = sbx.get_endpoint(port)
         start = time.perf_counter()
-        url = f"http://{endpoint.endpoint}"
+        # Use the same scheme the SDK uses for sandbox endpoints (ConnectionConfig.protocol),
+        # so the health check goes over TLS whenever the deployment is configured for https.
+        url = f"{sbx.connection_config.protocol}://{endpoint.endpoint}"
         for _ in range(150):  # max for ~30s
             try:
                 resp = requests.get(url, timeout=1)

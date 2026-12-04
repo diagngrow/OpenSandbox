@@ -33,10 +33,14 @@
   <div id="redoc-container"></div>
 
   <!-- Load js-yaml first for YAML parsing -->
-  <script src="https://cdn.jsdelivr.net/npm/js-yaml@4/dist/js-yaml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js"
+          integrity="sha384-+pxiN6T7yvpryuJmE1gM9PX7yQit15auDb+ZwwvJOd/4be2Cie5/IuVXgQb/S9du"
+          crossorigin="anonymous"></script>
 
-  <!-- Load ReDoc (stable version) -->
-  <script src="https://cdn.jsdelivr.net/npm/redoc@latest/bundles/redoc.standalone.js"></script>
+  <!-- Load ReDoc (pinned version; update the SRI hash when bumping) -->
+  <script src="https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
+          integrity="sha384-w447zOpYfw/1Tv/5AK9NfHTlQIqE3RVR6KY62jCyy9zNDgO64cMwGGP1Fj0zJVf5"
+          crossorigin="anonymous"></script>
 
   <!-- Load generated inline spec -->
   <script src="../../docs/public/api/spec-inline.js"></script>

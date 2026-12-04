@@ -14,14 +14,14 @@
 # limitations under the License.
 
 
-FROM opensandbox/code-interpreter-base:latest
+FROM opensandbox/code-interpreter-base:v1.2.0
 
 ARG TARGETARCH
 # Prebuilt binary from https://github.com/AkihiroSuda/clone3-workaround/releases/tag/v1.0.0 (amd64 only).
 # The binary is linked against libseccomp (runtime package libseccomp2 on Ubuntu).
 RUN set -eux; \
     if [ "${TARGETARCH}" = "amd64" ]; then \
-        apt-get update && apt-get install -y --no-install-recommends libseccomp2 && rm -rf /var/lib/apt/lists/*; \
+        apt-get update && apt-get install -y --no-install-recommends libseccomp2='2.5.5-*' && rm -rf /var/lib/apt/lists/*; \
         curl -fsSL -o /usr/local/bin/clone3-workaround \
             https://github.com/AkihiroSuda/clone3-workaround/releases/download/v1.0.0/clone3-workaround.x86_64; \
         chmod 755 /usr/local/bin/clone3-workaround; \
@@ -37,7 +37,7 @@ RUN set -euo pipefail \
         echo "Setting up ipykernel for Python $version" \
         && . /opt/opensandbox/code-interpreter-env.sh python $version \
         && python3 --version \
-        && python3 -m pip install ipykernel jupyter bash_kernel --break-system-packages; \
+        && python3 -m pip install --no-cache-dir ipykernel==7.3.0 jupyter==1.1.1 bash_kernel==0.10.0 --break-system-packages; \
     done \
     && echo "Setting up ipykernel complete"
 
@@ -59,7 +59,7 @@ RUN set -euo pipefail \
         && . /opt/opensandbox/code-interpreter-env.sh node $version \
         && node --version \
         && npm --version \
-        && npm install -g tslab; \
+        && npm install -g tslab@1.0.22; \
     done \
     && echo "Setting up tslab kernel done"
 
@@ -90,4 +90,17 @@ COPY scripts/jupyter_notebook_config.py /root/.jupyter/
 RUN chmod +x /opt/opensandbox/code-interpreter.sh
 
 WORKDIR /workspace
+
+# Sandbox image: intentionally root (explicit). execd runs commands as caller-selected
+# uid/gid (components/execd/pkg/runtime/command.go buildCredential needs CAP_SETUID),
+# bootstrap installs the egress CA system-wide, and the kernels/config live under
+# /root (/root/.jupyter, /root/.bashrc, `jupyter --allow-root` in
+# scripts/code-interpreter.sh). Sandboxes run with no_new_privileges and dropped
+# capabilities, so a non-root USER + sudo is not workable.
+USER root
+
+# Jupyter (started by code-interpreter.sh on 127.0.0.1:44771) serves /api unauthenticated.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:44771/api"]
+
 ENTRYPOINT ["/opt/opensandbox/code-interpreter.sh"]

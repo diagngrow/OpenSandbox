@@ -601,3 +601,26 @@ class TestCreateSandboxRequestWithVolumes:
         assert request.timeout == 172800
 
 
+
+
+def test_create_sandbox_request_enforces_array_upper_bounds():
+    import pytest
+    from pydantic import ValidationError
+
+    from opensandbox_server.api.schema import (
+        MAX_EGRESS_RULES,
+        MAX_ENTRYPOINT_ITEMS,
+        CreateSandboxRequest,
+        NetworkPolicy,
+    )
+
+    base = {"image": {"uri": "python:3.11"}, "timeout": 3600, "resourceLimits": {"cpu": "500m"}}
+
+    CreateSandboxRequest(**base, entrypoint=["x"] * MAX_ENTRYPOINT_ITEMS)
+    with pytest.raises(ValidationError):
+        CreateSandboxRequest(**base, entrypoint=["x"] * (MAX_ENTRYPOINT_ITEMS + 1))
+
+    rule = {"action": "allow", "target": "example.com"}
+    NetworkPolicy(egress=[rule] * MAX_EGRESS_RULES)
+    with pytest.raises(ValidationError):
+        NetworkPolicy(egress=[rule] * (MAX_EGRESS_RULES + 1))

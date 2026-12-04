@@ -17,7 +17,6 @@ package iptables
 import (
 	"fmt"
 	"net/netip"
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -60,7 +59,7 @@ func dnsRedirectRules(port int, exemptDst []netip.Addr, op string) [][]string {
 
 func runRedirectRules(rules [][]string) error {
 	for _, args := range rules {
-		if output, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		if output, err := runRule(args); err != nil {
 			return fmt.Errorf("iptables command failed: %v (output: %s)", err, output)
 		}
 	}
@@ -83,7 +82,7 @@ func RemoveRedirect(port int, exemptDst []netip.Addr) {
 	rules := dnsRedirectRules(port, exemptDst, "-D")
 	for i := len(rules) - 1; i >= 0; i-- {
 		args := rules[i]
-		if output, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		if output, err := runRule(args); err != nil {
 			log.Warnf("iptables remove rule (ignored): %v (output: %s)", err, strings.TrimSpace(string(output)))
 		}
 	}

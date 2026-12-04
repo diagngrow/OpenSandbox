@@ -28,6 +28,8 @@ info:
 servers:
   - url: http://localhost:18080
     description: Local egress sidecar
+security:
+  - EgressAuth: []
 tags:
   - name: Policy
     description: Inspect and mutate sandbox egress policy at runtime
@@ -78,7 +80,9 @@ paths:
           application/json:
             schema:
               type: array
+              maxItems: 4096
               minItems: 1
+              description: Egress rules to merge. The sidecar rejects policies exceeding its configured rule limit (`OPENSANDBOX_EGRESS_MAX_RULES`, default 4096).
               items:
                 $ref: '#/components/schemas/NetworkRule'
             examples:
@@ -110,6 +114,16 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 components:
+  securitySchemes:
+    EgressAuth:
+      type: apiKey
+      in: header
+      name: OPENSANDBOX-EGRESS-AUTH
+      description: |
+        Egress sidecar access token. Enforced when the sidecar is started with
+        `OPENSANDBOX_EGRESS_TOKEN`; requests without a matching header are then
+        rejected with `401`. Clients should always forward the header returned
+        by the sandbox endpoint resolver.
   responses:
     BadRequest:
       description: The request was invalid or malformed.
@@ -164,6 +178,7 @@ components:
           description: Default action when no egress rule matches. Defaults to "deny".
         egress:
           type: array
+          maxItems: 4096
           description: List of egress rules evaluated in order.
           items:
             $ref: '#/components/schemas/NetworkRule'

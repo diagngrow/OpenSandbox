@@ -12,14 +12,59 @@ spec:
     metadata:
       labels:
         app: example
+      annotations:
+        # Requires AppArmor on the nodes; remove on nodes without AppArmor support.
+        container.apparmor.security.beta.kubernetes.io/main: runtime/default
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: tmp
+        emptyDir: {}
       containers:
       - name: main
-        image: registry.k8s.io/e2e-test-images/httpd:2.4.38-4
+        image: registry.k8s.io/e2e-test-images/httpd:2.4.38-4@sha256:148b022f5c5da426fc2f3c14b5c0867e58ef05961510c84749ac1fddcb0fef22
+        imagePullPolicy: Always
         command:
         - tail
         - -f
         - /dev/null
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: "1"
+            memory: 512Mi
+        readinessProbe:
+          exec:
+            command: ["true"]
+          periodSeconds: 10
+        livenessProbe:
+          exec:
+            command: ["true"]
+          periodSeconds: 30
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
   expireTime: "2025-12-03T12:55:41Z"
   taskTemplate:
     spec:

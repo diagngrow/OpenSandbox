@@ -345,6 +345,6 @@ class TestPrepExecdInitForEgress:
     def test_returns_privileged_security_dict_and_prefixed_script(self):
         base = "cp ./execd /opt/opensandbox/bin/execd"
         script, sc = prep_execd_init_for_egress(base)
-        assert sc == {"privileged": True}
+        assert sc == {"privileged": True, "runAsUser": 0}
         assert "/proc/sys/net/ipv6/conf/all/disable_ipv6" in script
         assert script.endswith(base)

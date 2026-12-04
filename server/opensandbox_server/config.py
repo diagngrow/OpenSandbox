@@ -467,6 +467,30 @@ class ServerConfig(BaseModel):
             "Omit from config to disable the server-side upper bound."
         ),
     )
+    cors_allow_origins: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Origins allowed to call the lifecycle API from a browser (CORS). "
+            "Empty (default) disables CORS headers so cross-origin browser calls are refused. "
+            "Use explicit origins such as 'https://console.example.com'; '*' allows any origin "
+            "without credentials."
+        ),
+    )
+
+    @field_validator("cors_allow_origins")
+    @classmethod
+    def _normalize_cors_allow_origins(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for origin in value:
+            item = origin.strip().rstrip("/")
+            if not item:
+                continue
+            if item != "*" and not re.match(r"^https?://[^\s/]+$", item):
+                raise ValueError(
+                    f"Invalid CORS origin '{origin}': expected '*' or scheme://host[:port]."
+                )
+            normalized.append(item)
+        return normalized
 
 
 class KubernetesRuntimeConfig(BaseModel):

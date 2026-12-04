@@ -6,6 +6,7 @@ metadata:
     app.kubernetes.io/name: opensandbox
     app.kubernetes.io/managed-by: kustomize
   name: leader-election-role
+  namespace: opensandbox-system
 rules:
 - apiGroups:
   - ""

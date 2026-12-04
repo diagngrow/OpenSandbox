@@ -32,7 +32,9 @@ def check_nullclaw(sbx: SandboxSync) -> bool:
     try:
         endpoint = sbx.get_endpoint(3000)
         start = time.perf_counter()
-        url = f"http://{endpoint.endpoint}/health"
+        # Use the same scheme the SDK uses for sandbox endpoints (ConnectionConfig.protocol),
+        # so the health check goes over TLS whenever the deployment is configured for https.
+        url = f"{sbx.connection_config.protocol}://{endpoint.endpoint}/health"
         for _ in range(150):  # max for ~30s
             try:
                 resp = requests.get(url, timeout=1)

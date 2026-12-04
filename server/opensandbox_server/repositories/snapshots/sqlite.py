@@ -35,6 +35,36 @@ from opensandbox_server.services.snapshot_repository import (
 
 SQLITE_BUSY_TIMEOUT_MS = 5000
 
+_SNAPSHOT_FILTER_SQL = """
+    WHERE (? IS NULL OR source_sandbox_id = ?)
+      AND (? IS NULL OR state IN (SELECT value FROM json_each(?)))
+"""
+
+_COUNT_SNAPSHOTS_SQL = "SELECT COUNT(*) FROM snapshots" + _SNAPSHOT_FILTER_SQL
+
+_LIST_SNAPSHOTS_SQL = (
+    """
+    SELECT
+        id,
+        source_sandbox_id,
+        name,
+        description,
+        restore_config,
+        state,
+        reason,
+        message,
+        last_transition_at,
+        created_at,
+        updated_at
+    FROM snapshots
+    """
+    + _SNAPSHOT_FILTER_SQL
+    + """
+    ORDER BY created_at DESC, id DESC
+    LIMIT ? OFFSET ?
+    """
+)
+
 
 class SQLiteSnapshotRepository:
     """
@@ -96,49 +126,29 @@ class SQLiteSnapshotRepository:
         return self._row_to_record(row) if row is not None else None
 
     def list(self, query: SnapshotListQuery) -> SnapshotListResult:
-        clauses: list[str] = []
-        params: list[object] = []
-
-        if query.source_sandbox_id:
-            clauses.append("source_sandbox_id = ?")
-            params.append(query.source_sandbox_id)
-
-        if query.states:
-            clauses.append(
-                f"state IN ({', '.join('?' for _ in query.states)})"
-            )
-            params.extend(query.states)
-
-        where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        # The SQL text is fully static: every filter value is bound as a
+        # parameter. Optional filters are disabled by binding NULL, and the
+        # state list is bound as a single JSON array expanded via json_each().
+        source_sandbox_id = query.source_sandbox_id or None
+        states_json = json.dumps([getattr(state, "value", state) for state in query.states]) if query.states else None
+        filter_params: tuple[object, ...] = (
+            source_sandbox_id,
+            source_sandbox_id,
+            states_json,
+            states_json,
+        )
         page = max(query.page, 1)
         page_size = max(query.page_size, 1)
         offset = (page - 1) * page_size
 
         with self._connect() as conn:
             total_items = conn.execute(
-                f"SELECT COUNT(*) FROM snapshots {where_clause}",
-                tuple(params),
+                _COUNT_SNAPSHOTS_SQL,
+                filter_params,
             ).fetchone()[0]
             rows = conn.execute(
-                f"""
-                SELECT
-                    id,
-                    source_sandbox_id,
-                    name,
-                    description,
-                    restore_config,
-                    state,
-                    reason,
-                    message,
-                    last_transition_at,
-                    created_at,
-                    updated_at
-                FROM snapshots
-                {where_clause}
-                ORDER BY created_at DESC, id DESC
-                LIMIT ? OFFSET ?
-                """,
-                tuple([*params, page_size, offset]),
+                _LIST_SNAPSHOTS_SQL,
+                (*filter_params, page_size, offset),
             ).fetchall()
 
         return SnapshotListResult(
@@ -253,9 +263,9 @@ class SQLiteSnapshotRepository:
             )
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
+        # ``timeout`` configures SQLite's busy handler (equivalent to PRAGMA busy_timeout).
+        conn = sqlite3.connect(self._db_path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
         conn.row_factory = sqlite3.Row
         return conn
 

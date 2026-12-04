@@ -20,6 +20,8 @@ var (
 	XRealIP         = http.CanonicalHeaderKey("X-Real-IP")
 	XForwardedFor   = http.CanonicalHeaderKey("X-Forwarded-For")
 	XForwardedProto = http.CanonicalHeaderKey("X-Forwarded-Proto")
+	XForwardedHost  = http.CanonicalHeaderKey("X-Forwarded-Host")
+	Forwarded       = http.CanonicalHeaderKey("Forwarded")
 
 	SandboxIngress = http.CanonicalHeaderKey("OpenSandbox-Ingress-To")
 	// DeprecatedSandboxIngress is the deprecated header name

@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
 	"net/http"
@@ -89,14 +90,45 @@ func main() {
 
 	// Create reverse proxy with sandbox provider
 	reverseProxy := proxy.NewProxy(ctx, sandboxProvider, proxy.Mode(flag.Mode), renewPublisher, secure)
-	http.Handle("/", reverseProxy)
-	http.HandleFunc("/status.ok", proxy.Healthz)
+	proxy.SetWebSocketAllowedOrigins(strings.Split(flag.WebSocketAllowedOrigins, ","))
 
-	if err := http.ListenAndServe(fmt.Sprintf(":%v", flag.Port), nil); err != nil {
+	mux := http.NewServeMux()
+	mux.Handle("/", reverseProxy)
+	mux.HandleFunc("/status.ok", proxy.Healthz)
+
+	server, useTLS, err := newServer(fmt.Sprintf(":%v", flag.Port), mux, flag.TLSCertFile, flag.TLSKeyFile)
+	if err != nil {
+		log.Panicf("Invalid server configuration: %v", err)
+	}
+	if useTLS {
+		err = server.ListenAndServeTLS(flag.TLSCertFile, flag.TLSKeyFile)
+	} else {
+		// Plain HTTP is kept for deployments where TLS is terminated by a
+		// fronting load balancer / service mesh; set --tls-cert-file and
+		// --tls-key-file to serve HTTPS directly.
+		err = server.ListenAndServe()
+	}
+	if err != nil {
 		log.Panicf("Error starting http server: %v", err)
 	}
 
 	panic("unreachable")
+}
+
+// newServer builds the ingress HTTP server. TLS is enabled when both a
+// certificate and a key file are provided (TLS 1.2 minimum).
+func newServer(addr string, handler http.Handler, certFile, keyFile string) (*http.Server, bool, error) {
+	certFile, keyFile = strings.TrimSpace(certFile), strings.TrimSpace(keyFile)
+	if (certFile == "") != (keyFile == "") {
+		return nil, false, fmt.Errorf("--tls-cert-file and --tls-key-file must be set together")
+	}
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 30 * time.Second,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+	return server, certFile != "", nil
 }
 
 func withLogger(ctx context.Context, logLevel string) context.Context {

@@ -54,6 +54,7 @@ docker volume create sandbox-k8s-gocache > /dev/null
 #     --output /tmp/debug_bin: Put binary in tmp to avoid clutter/loops
 
 docker run --rm -it \
+  --user 0:0 \
   --privileged \
   -p 5758:5758 \
   -p 2345:2345 \

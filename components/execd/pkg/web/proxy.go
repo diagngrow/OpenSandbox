@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +47,11 @@ func ProxyMiddleware() gin.HandlerFunc {
 		}
 
 		port := parts[0]
+		if !isValidPort(port) {
+			http.Error(w, "invalid port", http.StatusBadRequest)
+			c.Abort()
+			return
+		}
 		path := "/"
 		if len(parts) == 2 && parts[1] != "" {
 			path += parts[1]
@@ -53,36 +59,40 @@ func ProxyMiddleware() gin.HandlerFunc {
 
 		target := &url.URL{
 			Scheme: "http",
-			Host:   "127.0.0.1:" + port,
+			Host:   net.JoinHostPort("127.0.0.1", port),
 			Path:   path,
 		}
 
 		isWebSocket := strings.ToLower(r.Header.Get("Upgrade")) == "websocket"
 
-		proxy := httputil.NewSingleHostReverseProxy(target)
-		// Flush SSE chunks promptly; a small interval avoids buffering breaks chunked streams.
-		proxy.FlushInterval = 200 * time.Millisecond
+		// Use Rewrite (not Director) so ReverseProxy's own header sanitisation
+		// (hop-by-hop and X-Forwarded-* stripping) runs before our changes and
+		// cannot silently drop the headers we set.
+		proxy := &httputil.ReverseProxy{
+			// Flush SSE chunks promptly; a small interval avoids buffering breaks chunked streams.
+			FlushInterval: 200 * time.Millisecond,
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				out := pr.Out
+				out.URL.Scheme = target.Scheme
+				out.URL.Host = target.Host
+				out.URL.Path = path
+				out.URL.RawQuery = r.URL.RawQuery
+				out.URL.RawPath = ""
+				out.RequestURI = ""
 
-		proxy.Director = func(req *http.Request) {
-			req.URL.Scheme = "http"
-			req.URL.Host = "127.0.0.1:" + port
-			req.URL.Path = path
-			req.URL.RawQuery = r.URL.RawQuery
-			req.URL.RawPath = ""
-			req.RequestURI = ""
+				out.Header.Set("X-Forwarded-For", forwardedFor(r))
+				out.Header.Set("X-Forwarded-Proto", "http")
+				out.Header.Del("X-Forwarded-Host")
 
-			req.Header.Set("X-Forwarded-For", getClientIP(r))
-			req.Header.Set("X-Forwarded-Proto", "http")
-			req.Header.Del("X-Forwarded-Host")
-
-			if isWebSocket {
-				req.Header.Set("Connection", "Upgrade")
-				req.Header.Set("Upgrade", "websocket")
-				req.Header.Set("Sec-WebSocket-Version", "13")
-				if key := r.Header.Get("Sec-WebSocket-Key"); key != "" {
-					req.Header.Set("Sec-WebSocket-Key", key)
+				if isWebSocket {
+					out.Header.Set("Connection", "Upgrade")
+					out.Header.Set("Upgrade", "websocket")
+					out.Header.Set("Sec-WebSocket-Version", "13")
+					if key := r.Header.Get("Sec-WebSocket-Key"); key != "" {
+						out.Header.Set("Sec-WebSocket-Key", key)
+					}
 				}
-			}
+			},
 		}
 
 		proxy.Transport = &http.Transport{
@@ -105,6 +115,29 @@ func ProxyMiddleware() gin.HandlerFunc {
 		proxy.ServeHTTP(w, r)
 		c.Abort()
 	}
+}
+
+// isValidPort reports whether p is a decimal TCP port in [1, 65535].
+func isValidPort(p string) bool {
+	if p == "" || len(p) > 5 {
+		return false
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || strconv.Itoa(n) != p {
+		return false
+	}
+	return n >= 1 && n <= 65535
+}
+
+// forwardedFor reproduces the X-Forwarded-For value previously produced by the
+// Director-based proxy: the original client (first X-Forwarded-For entry,
+// X-Real-IP or RemoteAddr) followed by the immediate peer address.
+func forwardedFor(r *http.Request) string {
+	client := getClientIP(r)
+	if peer, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return client + ", " + peer
+	}
+	return client
 }
 
 func getClientIP(r *http.Request) string {

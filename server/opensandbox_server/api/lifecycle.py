@@ -28,6 +28,7 @@ from fastapi.responses import Response
 from opensandbox_server.extensions import validate_extensions
 from opensandbox_server.config import get_config
 from opensandbox_server.api.schema import (
+    MAX_STATE_FILTERS,
     CreateSnapshotRequest,
     CreateSandboxRequest,
     CreateSandboxResponse,
@@ -111,7 +112,7 @@ async def create_sandbox(
     },
 )
 async def list_sandboxes(
-    state: Optional[List[str]] = Query(None, description="Filter by lifecycle state. Pass multiple times for OR logic."),
+    state: Optional[List[str]] = Query(None, max_length=MAX_STATE_FILTERS, description="Filter by lifecycle state. Pass multiple times for OR logic."),
     metadata: Optional[str] = Query(None, description="Arbitrary metadata key-value pairs for filtering (URL encoded)."),
     page: int = Query(1, ge=1, description="Page number for pagination"),
     page_size: int = Query(20, ge=1, le=200, alias="pageSize", description="Number of items per page"),
@@ -407,7 +408,7 @@ async def create_snapshot(
 )
 async def list_snapshots(
     sandbox_id: Optional[str] = Query(None, alias="sandboxId", description="Filter snapshots by source sandbox identifier"),
-    state: Optional[List[str]] = Query(None, description="Filter by snapshot lifecycle state. Pass multiple times for OR logic."),
+    state: Optional[List[str]] = Query(None, max_length=MAX_STATE_FILTERS, description="Filter by snapshot lifecycle state. Pass multiple times for OR logic."),
     page: int = Query(1, ge=1, description="Page number for pagination"),
     page_size: int = Query(20, ge=1, le=200, alias="pageSize", description="Number of items per page"),
     x_request_id: Optional[str] = Header(None, alias="X-Request-ID", description="Unique request identifier for tracing"),

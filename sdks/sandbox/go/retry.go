@@ -16,9 +16,10 @@ package opensandbox
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"math"
-	"math/rand"
 	"net"
 	"net/http"
 	"strconv"
@@ -138,7 +139,7 @@ func (r *RetryConfig) backoff(attempt int) time.Duration {
 	}
 	if r.Jitter > 0 {
 		jitter := delay * r.Jitter
-		delay = delay - jitter + rand.Float64()*2*jitter
+		delay = delay - jitter + jitterFloat64()*2*jitter
 	}
 	return time.Duration(delay)
 }
@@ -214,4 +215,16 @@ func (c *Client) withRetry(ctx context.Context, fn func() error) error {
 		}
 	}
 	return lastErr
+}
+
+// jitterFloat64 returns a uniformly distributed float64 in [0, 1).
+// It uses crypto/rand so the backoff jitter cannot be predicted from a seeded
+// PRNG; if the system entropy source fails it falls back to the midpoint
+// (i.e. no jitter) rather than failing the request.
+func jitterFloat64() float64 {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 0.5
+	}
+	return float64(binary.BigEndian.Uint64(b[:])>>11) / (1 << 53)
 }

@@ -61,11 +61,14 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      # required to create tags/releases
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -78,23 +81,46 @@ jobs:
       - name: Run generic release script
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_FROM_TAG: ${{ inputs.from_tag }}
+          INPUT_NO_PATH_FILTER: ${{ inputs.no_path_filter }}
+          INPUT_EXTRA_PATHS: ${{ inputs.extra_paths }}
+          INPUT_INITIAL_RELEASE: ${{ inputs.initial_release }}
+          INPUT_PUSH_TAG: ${{ inputs.push_tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          ARGS=(
-            --target "${{ inputs.target }}"
-            --version "${{ inputs.version }}"
-          )
 
-          if [[ -n "${{ inputs.from_tag }}" ]]; then
-            ARGS+=(--from-tag "${{ inputs.from_tag }}")
+          # Validate free-text inputs
+          if [[ ! "$INPUT_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+            echo "Invalid version: $INPUT_VERSION" >&2
+            exit 1
+          fi
+          if [[ -n "$INPUT_FROM_TAG" && ! "$INPUT_FROM_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._/+-]*$ ]]; then
+            echo "Invalid from_tag: $INPUT_FROM_TAG" >&2
+            exit 1
+          fi
+          if [[ -n "$INPUT_EXTRA_PATHS" && ! "$INPUT_EXTRA_PATHS" =~ ^[A-Za-z0-9._/*,[:space:]-]+$ ]]; then
+            echo "Invalid extra_paths: $INPUT_EXTRA_PATHS" >&2
+            exit 1
           fi
 
-          if [[ "${{ inputs.no_path_filter }}" == "true" ]]; then
+          ARGS=(
+            --target "$INPUT_TARGET"
+            --version "$INPUT_VERSION"
+          )
+
+          if [[ -n "$INPUT_FROM_TAG" ]]; then
+            ARGS+=(--from-tag "$INPUT_FROM_TAG")
+          fi
+
+          if [[ "$INPUT_NO_PATH_FILTER" == "true" ]]; then
             ARGS+=(--no-path-filter)
           fi
 
-          if [[ -n "${{ inputs.extra_paths }}" ]]; then
-            IFS=',' read -r -a EXTRA_PATHS <<< "${{ inputs.extra_paths }}"
+          if [[ -n "$INPUT_EXTRA_PATHS" ]]; then
+            IFS=',' read -r -a EXTRA_PATHS <<< "$INPUT_EXTRA_PATHS"
             for path in "${EXTRA_PATHS[@]}"; do
               trimmed="$(echo "$path" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
               if [[ -n "$trimmed" ]]; then
@@ -103,15 +129,15 @@ jobs:
             done
           fi
 
-          if [[ "${{ inputs.initial_release }}" == "true" ]]; then
+          if [[ "$INPUT_INITIAL_RELEASE" == "true" ]]; then
             ARGS+=(--initial-release)
           fi
 
-          if [[ "${{ inputs.push_tag }}" == "true" ]]; then
+          if [[ "$INPUT_PUSH_TAG" == "true" ]]; then
             ARGS+=(--push)
           fi
 
-          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+          if [[ "$INPUT_DRY_RUN" == "true" ]]; then
             ARGS+=(--dry-run)
           fi
 

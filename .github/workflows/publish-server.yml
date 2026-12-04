@@ -22,7 +22,7 @@ jobs:
           python-version: '3.10'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           version: "latest"
 
@@ -45,19 +45,19 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Login to DockerHub
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PASSWORD }}
 
       - name: Login to ACR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com
           username: ${{ secrets.ACR_USERNAME }}
@@ -66,18 +66,18 @@ jobs:
       - name: Parse tag and set variables
         id: parse_tag
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/server/* ]]; then
-            TAG_PATH="${{ github.ref }}"
+          if [[ "$GITHUB_REF" == refs/tags/server/* ]]; then
+            TAG_PATH="$GITHUB_REF"
             TAG_PATH="${TAG_PATH#refs/tags/}"
 
             IMAGE_TAG="${TAG_PATH#server/}"
 
-            if [ -z "$IMAGE_TAG" ]; then
+            if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
               echo "failed to parse image tag from $TAG_PATH" >&2
               exit 1
             fi
 
-            echo "image_tag=$IMAGE_TAG" >> $GITHUB_OUTPUT
+            echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
           else
             echo "cannot parse tag"
             exit 1
@@ -105,20 +105,20 @@ jobs:
       - name: Parse tag and set variables
         id: parse_tag
         run: |
-          TAG_PATH="${{ github.ref }}"
+          TAG_PATH="$GITHUB_REF"
           TAG_PATH="${TAG_PATH#refs/tags/}"
           IMAGE_TAG="${TAG_PATH#server/}"
-          if [ -z "$IMAGE_TAG" ]; then
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
             echo "failed to parse image tag from $TAG_PATH" >&2
             exit 1
           fi
-          echo "image_tag=$IMAGE_TAG" >> $GITHUB_OUTPUT
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Bump server chart image tag
         env:
           GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ steps.parse_tag.outputs.image_tag }}
         run: |
-          IMAGE_TAG="${{ steps.parse_tag.outputs.image_tag }}"
           if [[ "$IMAGE_TAG" =~ ^v ]]; then
             VERSION="$IMAGE_TAG"
           else
@@ -139,5 +139,5 @@ jobs:
 
           gh pr create \
             --title "chore(chart): bump opensandbox-server image to ${VERSION}" \
-            --body "Auto-generated after publishing server image \`${VERSION}\` (tag \`${{ github.ref_name }}\`)." \
-            --base "$(gh api repos/${{ github.repository }} --jq .default_branch)"
+            --body "Auto-generated after publishing server image \`${VERSION}\` (tag \`${GITHUB_REF_NAME}\`)." \
+            --base "$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)"

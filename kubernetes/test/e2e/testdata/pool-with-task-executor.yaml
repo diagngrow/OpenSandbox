@@ -6,9 +6,56 @@ metadata:
 spec:
   template:
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: task-executor
         image: {{.TaskExecutorImage}}
+        # Keep task state and logs in the (writable, snapshotted) rootfs under /tmp so the
+        # executor can run as a non-root user.
+        args:
+        - -data-dir=/tmp/opensandbox/tasks
+        - -log-dir=/tmp/opensandbox/logs
+        ports:
+        - containerPort: 5758
+          name: task-executor
+          protocol: TCP
+        # The pause/resume e2e writes /tmp/pause-marker into the container rootfs and
+        # expects it in the committed snapshot, so the root filesystem stays writable.
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        readinessProbe:
+          tcpSocket:
+            port: 5758
+          periodSeconds: 5
+        livenessProbe:
+          tcpSocket:
+            port: 5758
+          initialDelaySeconds: 10
+          periodSeconds: 20
   capacitySpec:
     bufferMax: 0
     bufferMin: 0

@@ -39,10 +39,12 @@ RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
 # Install nerdctl for container operations
 # nerdctl is used to find containers, commit rootfs, and push images.
 # We use nerdctl directly (not crictl or ctr) to avoid CRI API version issues.
+# Versions pinned to the alpine 3.19 packages (`=~` keeps the package release
+# revision floating for security rebuilds).
 RUN apk add --no-cache \
-    curl \
-    jq \
-    nerdctl
+    curl=~8.14.1 \
+    jq=~1.7.1 \
+    nerdctl=~1.7.6
 
 # Create directory for containerd socket mount
 RUN mkdir -p /var/run/containerd
@@ -52,5 +54,17 @@ COPY --from=builder /usr/local/bin/image-committer /usr/local/bin/image-committe
 RUN chmod +x /usr/local/bin/image-committer
 
 WORKDIR /workspace
+
+# Unprivileged default user (UID/GID >= 10000). The commit Job talks to the node's
+# root-owned containerd socket, so the controller explicitly requests root for that
+# Job only (runAsUser: 0 with all capabilities dropped and no privilege escalation,
+# see internal/controller/sandboxsnapshot_lifecycle.go commitJobSecurityContext).
+RUN addgroup -S -g 10001 committer \
+    && adduser -S -D -H -u 10001 -G committer -s /sbin/nologin committer
+USER committer:committer
+
+# Short-lived Job: healthy while the committer process is running.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["pgrep", "-f", "/usr/local/bin/image-committer"]
 
 ENTRYPOINT ["/usr/local/bin/image-committer"]

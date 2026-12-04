@@ -26,6 +26,9 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: manager
+        # AppArmor runtime/default. Nodes must have AppArmor enabled (most Ubuntu/Debian
+        # based nodes); remove this annotation on clusters whose nodes lack AppArmor.
+        container.apparmor.security.beta.kubernetes.io/manager: runtime/default
       labels:
         control-plane: controller-manager
         app.kubernetes.io/name: opensandbox
@@ -70,14 +73,14 @@ spec:
         args:
           - --leader-elect
           - --health-probe-bind-address=:8081
-          - --snapshot-registry=docker-registry.default.svc.cluster.local:5000
+          - --snapshot-registry=docker-registry.opensandbox-e2e-registry.svc.cluster.local:5000
           - --snapshot-registry-insecure=true
           - --snapshot-push-secret=registry-snapshot-push-secret
           - --resume-pull-secret=registry-pull-secret
         image: controller:dev
-        # The e2e suite loads a locally built image into Kind, so the policy must
-        # not force a registry pull. Production overlays should pin the image by digest.
-        imagePullPolicy: IfNotPresent
+        # Always re-pull so a moved tag cannot serve a stale or tampered cached image.
+        # The e2e overlay (config/e2e) switches to IfNotPresent for images loaded into Kind.
+        imagePullPolicy: Always
         name: manager
         ports:
         - containerPort: 8443

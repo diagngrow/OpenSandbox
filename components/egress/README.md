@@ -100,6 +100,7 @@ docker build -t opensandbox/egress:local .
 
 ```bash
 docker run -d --name sandbox-egress \
+  --user 0 \
   --cap-add=NET_ADMIN \
   opensandbox/egress:local
 ```
@@ -154,6 +155,6 @@ More details in [docs/benchmark.md](docs/benchmark.md).
 
 ## Troubleshooting
 
-- **"iptables setup failed"**: ensure sidecar has `--cap-add=NET_ADMIN`.
+- **"iptables setup failed"**: ensure sidecar has `--cap-add=NET_ADMIN` and runs as root (`--user 0`; the image defaults to a non-root user).
 - **DNS fails for all domains**: check sidecar upstream DNS reachability and logs.
 - **Traffic not blocked as expected**: in `dns+nft`, verify nft applied (`nft list table inet opensandbox`) and check sidecar logs for fallback.

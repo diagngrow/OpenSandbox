@@ -1,0 +1,50 @@
+# Optional hardening (Kubernetes >= 1.30): limits what pods the OpenSandbox
+# controller can create with its "create pods" permission. Even if the controller
+# (or a BatchSandbox/Pool template it reconciles) is abused, it cannot create pods
+# that join the node's namespaces or mount sensitive host paths.
+#
+# Apply with: kubectl apply -k config/policy
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: opensandbox-controller-pod-guard
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["pods"]
+  matchConditions:
+  - name: created-by-opensandbox-controller
+    expression: >-
+      request.userInfo.username == "system:serviceaccount:opensandbox-system:opensandbox-controller-manager"
+  variables:
+  - name: sensitiveHostPaths
+    expression: >-
+      ["/", "/etc", "/root", "/proc", "/sys", "/boot", "/var/lib/kubelet",
+       "/var/run/docker.sock", "/run/docker.sock", "/var/run/containerd",
+       "/run/containerd", "/var/run/crio", "/var/lib/docker", "/var/lib/containerd"]
+  validations:
+  - expression: >-
+      !has(object.spec.hostNetwork) || object.spec.hostNetwork == false
+    message: "pods created by the OpenSandbox controller must not use hostNetwork"
+  - expression: >-
+      (!has(object.spec.hostPID) || object.spec.hostPID == false) &&
+      (!has(object.spec.hostIPC) || object.spec.hostIPC == false)
+    message: "pods created by the OpenSandbox controller must not use hostPID or hostIPC"
+  - expression: >-
+      !has(object.spec.volumes) || object.spec.volumes.all(v,
+        !has(v.hostPath) ||
+        !variables.sensitiveHostPaths.exists(p,
+          v.hostPath.path == p || (p != "/" && v.hostPath.path.startsWith(p + "/"))))
+    message: "pods created by the OpenSandbox controller must not mount sensitive host paths"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: opensandbox-controller-pod-guard
+spec:
+  policyName: opensandbox-controller-pod-guard
+  validationActions: ["Deny"]

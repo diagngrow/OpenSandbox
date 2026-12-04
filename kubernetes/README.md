@@ -441,6 +441,18 @@ kind load docker-image <controller-image-name>:<tag>
 kind load docker-image <task-executor-image-name>:<tag>
 ```
 
+### Optional: restrict pods created by the controller
+
+The controller needs the `create pods` permission to run sandboxes. On Kubernetes
+1.30+, you can bound what that permission allows with a ValidatingAdmissionPolicy:
+pods created by the controller's ServiceAccount are rejected if they use
+`hostNetwork`, `hostPID`, `hostIPC` or mount sensitive host paths (`/`, `/etc`,
+`/proc`, container runtime sockets, kubelet data, ...).
+
+```sh
+kubectl apply -k config/policy
+```
+
 ### Creating BatchSandbox and Pool Resources
 
 #### Basic Example

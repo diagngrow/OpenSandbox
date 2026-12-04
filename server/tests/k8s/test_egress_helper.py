@@ -61,6 +61,8 @@ class TestEgressSidecarViaApply:
         assert container["image"] == egress_image
         assert "env" in container
         assert "securityContext" in container
+        # The egress image defaults to a non-root user; the sidecar runs as root explicitly.
+        assert container["securityContext"]["runAsUser"] == 0
 
     def test_contains_egress_rules_environment_variable(self):
         """Test that container includes OPENSANDBOX_EGRESS_RULES environment variable."""

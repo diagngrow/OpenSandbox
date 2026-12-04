@@ -40,6 +40,7 @@ docker build -t "${IMG}" -f "${REPO_ROOT}/components/egress/Dockerfile" "${REPO_
 
 info "Starting sidecar (dns+nft)"
 docker run -d --name "${containerName}" \
+  --user 0 \
   --cap-add=NET_ADMIN \
   --sysctl net.ipv6.conf.all.disable_ipv6=1 \
   --sysctl net.ipv6.conf.default.disable_ipv6=1 \

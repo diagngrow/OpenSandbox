@@ -4,66 +4,27 @@ configs:
     # injected into services that run with a read-only root filesystem.
     file: ./docker-compose.example.config.toml
 
-services:
-  # The server never gets the raw Docker socket: it talks to the Docker API through
-  # this proxy, which only exposes the endpoints the server needs (containers, images,
-  # networks, volumes, info, commit) and denies everything else (exec, build, swarm,
-  # plugins, secrets, system, ...). The proxy is reachable only on the internal
-  # "docker-api" network and publishes no port.
-  docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:v0.5.0
-    container_name: opensandbox-docker-socket-proxy
-    restart: unless-stopped
-    networks:
-      - docker-api
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    environment:
-      - LOG_LEVEL=warning
-      - POST=1
-      - CONTAINERS=1
-      - IMAGES=1
-      - NETWORKS=1
-      - VOLUMES=1
-      - INFO=1
-      - COMMIT=1
-      - PING=1
-      - VERSION=1
-      - EVENTS=0
-      - EXEC=0
-      - BUILD=0
-      - AUTH=0
-      - SECRETS=0
-      - SWARM=0
-      - SYSTEM=0
-      - PLUGINS=0
-      - NODES=0
-      - SERVICES=0
-      - TASKS=0
-      - CONFIGS=0
-      - DISTRIBUTION=0
-      - SESSION=0
-    read_only: true
-    tmpfs:
-      - /run
-      - /tmp
-      - /var/lib/haproxy
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    deploy:
-      resources:
-        limits:
-          cpus: "0.50"
-          memory: 128M
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+secrets:
+  # Docker client TLS material (mutual TLS). See "Docker access" below.
+  docker-ca:
+    file: ./docker-tls/ca.pem
+  docker-cert:
+    file: ./docker-tls/cert.pem
+  docker-key:
+    file: ./docker-tls/key.pem
 
+services:
+  # Docker access: the server never mounts the Docker socket. It talks to the Docker
+  # daemon over TCP with mutual TLS (client certificate required), so no container
+  # gets root-equivalent access through a socket bind mount.
+  #
+  # Prerequisites on the Docker host (see https://docs.docker.com/engine/security/protect-access/):
+  #   1. Generate a CA, a server certificate for the daemon and a client certificate.
+  #   2. Start dockerd with:
+  #        --tlsverify --tlscacert=ca.pem --tlscert=server-cert.pem --tlskey=server-key.pem
+  #        -H=tcp://0.0.0.0:2376 (restrict this port to the host / trusted network)
+  #   3. Copy the client files to ./docker-tls/{ca.pem,cert.pem,key.pem} next to this file.
+  # Set DOCKER_TLS_HOST if the daemon is not reachable as host.docker.internal.
   opensandbox-server:
     # Build the hardened image from ./Dockerfile (non-root user, healthcheck) with
     # `docker compose up --build`; otherwise the published image is pulled.
@@ -73,12 +34,8 @@ services:
       dockerfile: Dockerfile
     container_name: opensandbox-server
     restart: unless-stopped
-    depends_on:
-      docker-socket-proxy:
-        condition: service_healthy
     networks:
       - opensandbox-net
-      - docker-api
     ports:
       # Bound to loopback only; put a TLS reverse proxy in front to expose it.
       - "127.0.0.1:8090:8090"
@@ -89,9 +46,18 @@ services:
     configs:
       - source: opensandbox-config
         target: /etc/opensandbox/config.toml
+    secrets:
+      - source: docker-ca
+        target: /run/secrets/docker/ca.pem
+      - source: docker-cert
+        target: /run/secrets/docker/cert.pem
+      - source: docker-key
+        target: /run/secrets/docker/key.pem
     environment:
       - SANDBOX_CONFIG_PATH=/etc/opensandbox/config.toml
-      - DOCKER_HOST=tcp://docker-socket-proxy:2375
+      - DOCKER_HOST=tcp://${DOCKER_TLS_HOST:-host.docker.internal}:2376
+      - DOCKER_TLS_VERIFY=1
+      - DOCKER_CERT_PATH=/run/secrets/docker
       - HEALTHCHECK_PORT=8090
     read_only: true
     tmpfs:
@@ -148,9 +114,6 @@ services:
 networks:
   opensandbox-net:
     driver: bridge
-  docker-api:
-    driver: bridge
-    internal: true
 
 volumes:
   opensandbox-data:

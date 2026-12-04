@@ -102,7 +102,11 @@ def apply_egress_to_spec(
             "name": "egress",
             "image": egress_image,
             "env": env,
+            # The egress image defaults to a non-root user; the sidecar must run as
+            # root to program iptables/nftables (NET_ADMIN) and to drop to the
+            # mitmproxy uid.
             "securityContext": {
+                "runAsUser": 0,
                 "capabilities": {"add": ["NET_ADMIN"]},
             },
         }

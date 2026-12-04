@@ -44,6 +44,7 @@ printf '%s\n' '{"defaultAction":"deny","egress":[{"action":"allow","target":"*.g
 
 info "Starting containerName (policy from file; env rules intentionally wrong to assert file wins)"
 docker run -d --name "${containerName}" \
+  --user 0 \
   --cap-add=NET_ADMIN \
   --sysctl net.ipv6.conf.all.disable_ipv6=1 \
   --sysctl net.ipv6.conf.default.disable_ipv6=1 \

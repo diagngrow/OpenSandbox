@@ -704,6 +704,8 @@ async def test_egress_sidecar_injection_and_capabilities(mock_docker):
 
     # Sidecar host config should have NET_ADMIN and port bindings
     assert "NET_ADMIN" in sidecar_kwargs["host_config"]["cap_add"]
+    # The egress image defaults to a non-root user; the sidecar runs as root explicitly.
+    assert sidecar_kwargs["user"] == "0"
     assert "44772" in sidecar_kwargs["host_config"]["port_bindings"]
     assert "8080" in sidecar_kwargs["host_config"]["port_bindings"]
 

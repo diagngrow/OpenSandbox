@@ -103,13 +103,16 @@ COPY components/egress/mitmscripts /var/egress/mitmscripts
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:18080/healthz"]
 
-# The egress sidecar intentionally runs as root (explicit, not by default): it
-# programs iptables/nftables NAT rules in the sandbox network namespace (needs
-# CAP_NET_ADMIN, see pkg/iptables) and drops privileges for mitmdump by launching
-# it as uid 10042 (pkg/mitmproxy/launch.go, needs CAP_SETUID/CAP_SETGID). Sandboxes
-# run with no_new_privileges, so file capabilities on a non-root user are not an
-# option. The server grants this container only NET_ADMIN on top of the defaults.
-USER root
+# The image defaults to an unprivileged user. The egress process itself must run as
+# root to program iptables/nftables NAT rules (CAP_NET_ADMIN, see pkg/iptables) and
+# to launch mitmdump as uid 10042 (pkg/mitmproxy/launch.go, CAP_SETUID/CAP_SETGID);
+# sandboxes run with no_new_privileges, so file capabilities are not an option.
+# The OpenSandbox server therefore starts this container explicitly as uid 0 with
+# NET_ADMIN (Docker: user="0"; Kubernetes: runAsUser: 0). When running it by hand,
+# pass `--user 0`.
+RUN groupadd -r -g 10041 egress \
+    && useradd -r -u 10041 -g egress -d /nonexistent -s /usr/sbin/nologin egress
+USER egress
 
 # Default entrypoint; expects OPENSANDBOX_NETWORK_POLICY env at runtime.
 ENTRYPOINT ["/egress"]

@@ -2461,6 +2461,10 @@ class DockerSandboxService(DockerDiagnosticsMixin, OSSFSMixin, SandboxService, E
                 sidecar_resp = self.docker_client.api.create_container(
                     image=egress_image,
                     name=sidecar_name,
+                    # The egress image defaults to a non-root user; the sidecar must run
+                    # as root to program iptables/nftables (NET_ADMIN) and to drop to
+                    # the mitmproxy uid.
+                    user="0",
                     host_config=sidecar_host_config,
                     labels=sidecar_labels,
                     environment=sidecar_env,
